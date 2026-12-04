@@ -5,6 +5,7 @@ import { useDonnees } from "@/contexts/DonneesContext";
 import { calculerHeuresSupSemaine } from "@/lib/calcul-hs/calcul-semaine";
 import { calculerPaieAgent } from "@/lib/calcul-paie/calcul-paie-agent";
 import { telechargerCSV } from "@/lib/export-csv";
+import { enregistrerExportHistorique } from "@/lib/historique-exports";
 import { Wallet, Info, CheckCircle2, Download, Settings2 } from "lucide-react";
 import ModalConfigurationPaie from "@/components/ModalConfigurationPaie";
 
@@ -57,7 +58,8 @@ export default function PaiePage() {
   const [paieValidee, setPaieValidee] = useState(false);
 
   const exporterPaie = () => {
-    telechargerCSV("paie-s30.csv", [
+    const fileName = "paie-s30.csv";
+    const fileSizeBytes = telechargerCSV(fileName, [
       ["Agent", "Salaire de base", "Heures supplémentaires", "Montant HS", "Inclure HS", "Salaire total", "Primes"],
       ...lignesPaie.map(({ agent, resultatSemaine, resultatPaie }) => [
         agent.nomComplet,
@@ -69,6 +71,7 @@ export default function PaiePage() {
         agent.primes.length === 0 ? "Aucune prime" : agent.primes.map((prime) => `${prime.libelle}: ${prime.montant} FCFA`).join(" | "),
       ]),
     ]);
+    void enregistrerExportHistorique({ fileName, exportType: "paie", periodLabel: "S30", fileSizeBytes });
   };
 
   return (

@@ -10,12 +10,13 @@
     "test": "npx tsx --test lib/calcul-hs/**/*.test.ts lib/calcul-paie/**/*.test.ts"
   },
   "dependencies": {
+    "@neondatabase/auth": "^0.6.0-beta",
+    "@neondatabase/serverless": "^1.2.2",
     "clsx": "^2.1.1",
     "lucide-react": "^1.37.0",
-    "next": "16.3.3",
+    "next": "^16.5.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
-    "xlsx": "^0.18.5",
     "xlsx-js-style": "^1.2.0"
   },
   "devDependencies": {
@@ -25,7 +26,7 @@
     "@types/react-dom": "^19",
     "babel-plugin-react-compiler": "1.0.0",
     "eslint": "^9",
-    "eslint-config-next": "16.3.3",
+    "eslint-config-next": "^16.5.0",
     "tailwindcss": "^4",
     "typescript": "^5"
   }

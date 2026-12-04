@@ -1,15 +1,22 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { usePathname } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import NotificationStack from "@/components/NotificationStack";
+import { useDonnees } from "@/contexts/DonneesContext";
+import { useUserAccess } from "@/lib/auth/use-user-access";
 
 export default function ClientLayoutWrapper({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const pathname = usePathname();
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const { notifier } = useDonnees();
+  const { isActive, isAdmin, isLoading: accessLoading } = useUserAccess();
+  const connectionNotificationShown = useRef(false);
 
   useEffect(() => {
     const saved = localStorage.getItem("fipa_sidebar_collapsed");
@@ -18,11 +25,25 @@ export default function ClientLayoutWrapper({
     }
   }, []);
 
+  useEffect(() => {
+    if (!accessLoading && isActive && !connectionNotificationShown.current) {
+      connectionNotificationShown.current = true;
+      notifier(
+        isAdmin ? "Connexion administrateur réussie." : "Connexion réussie. Bienvenue dans votre espace.",
+        "success",
+      );
+    }
+  }, [accessLoading, isActive, isAdmin, notifier]);
+
   const handleToggle = () => {
     const nextState = !isCollapsed;
     setIsCollapsed(nextState);
     localStorage.setItem("fipa_sidebar_collapsed", JSON.stringify(nextState));
   };
+
+  if (pathname.startsWith("/auth")) {
+    return <>{children}</>;
+  }
 
   return (
     <>

@@ -2,24 +2,28 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { type ComponentType } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, useState, type ComponentType } from "react";
 import {
   BarChart3,
   Calendar,
   CalendarDays,
   ChevronLeft,
   FileText,
+  History,
   LayoutDashboard,
+  LogOut,
   Menu,
   Moon,
   Monitor,
   Sliders,
   Sun,
   Users,
+  UserCog,
   Wallet,
 } from "lucide-react";
 import { useTheme, type ThemeMode } from "@/contexts/ThemeContext";
+import { authClient } from "@/lib/auth/client";
 
 interface NavItem {
   label: string;
@@ -40,6 +44,7 @@ const navSections: NavSection[] = [
       { label: "Calendrier", href: "/calendrier", icon: Calendar },
       { label: "Agents", href: "/agents", icon: Users },
       { label: "Plannings", href: "/plannings", icon: CalendarDays },
+      { label: "Historique", href: "/historique", icon: History },
     ],
   },
   {
@@ -48,6 +53,16 @@ const navSections: NavSection[] = [
       { label: "Décompte hebdo", href: "/decompte/hebdo", icon: FileText },
       { label: "Décompte mensuel", href: "/decompte/mensuel", icon: BarChart3 },
       { label: "Paie", href: "/paie", icon: Wallet },
+      { label: "Règles de majoration", href: "/regles-majoration", icon: Sliders },
+    ],
+  },
+];
+
+const adminNavSections: NavSection[] = [
+  {
+    title: "GESTION",
+    items: [
+      { label: "Administration", href: "/administration", icon: UserCog },
       { label: "Règles de majoration", href: "/regles-majoration", icon: Sliders },
     ],
   },
@@ -70,11 +85,53 @@ interface SidebarProps {
 
 export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
+  const router = useRouter();
   const { themeMode, setThemeMode } = useTheme();
+  const [profile, setProfile] = useState<{
+    name: string | null;
+    email: string | null;
+    role: "admin" | "user" | null;
+  }>({ name: null, email: null, role: null });
+  const [profileLoaded, setProfileLoaded] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    fetch("/api/access/me")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (!cancelled && payload) {
+          setProfile({
+            name: payload.user?.name ?? null,
+            email: payload.user?.email ?? null,
+            role: payload.access?.role ?? null,
+          });
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setProfileLoaded(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const displayName = profile.name || profile.email?.split("@")[0] || "Utilisateur";
+  const roleLabel = profile.role === "admin" ? "Administrateur" : "Utilisateur";
+  const isAdmin = profile.role === "admin";
+  const visibleNavSections = !profileLoaded ? [] : isAdmin ? adminNavSections : navSections;
+
+  async function handleSignOut() {
+    await authClient.signOut();
+    router.replace("/auth/sign-in");
+    router.refresh();
+  }
 
   return (
     <aside
-      className={`fixed left-0 top-0 z-30 flex h-screen flex-col overflow-visible border-r border-white/10 bg-gradient-to-b from-[#1f754b] via-[#17643f] to-[#104c30] text-white shadow-[8px_0_30px_rgba(10,54,34,0.12)] transition-all duration-300 ${
+      className={`fixed left-0 top-0 z-30 flex h-screen flex-col overflow-hidden border-r border-white/10 bg-gradient-to-b from-[#1f754b] via-[#17643f] to-[#104c30] text-white shadow-[8px_0_30px_rgba(10,54,34,0.12)] transition-[width] duration-300 ${
         isCollapsed ? "w-[72px]" : "w-[260px]"
       }`}
     >
@@ -92,6 +149,7 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               alt="Logo La FIPA"
               width={32}
               height={32}
+              unoptimized
               className="rounded object-contain"
               priority
             />
@@ -114,12 +172,13 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                 alt="Logo La FIPA"
                 width={36}
                 height={36}
+                unoptimized
                 className="rounded object-contain"
                 priority
               />
             </div>
             <div className="overflow-hidden whitespace-nowrap">
-              <h1 className="text-sm font-bold leading-tight tracking-[0.16em]">LA FIPA</h1>
+              <h1 className="text-sm font-bold leading-tight tracking-[0.16em]">{isAdmin ? "ADMIN" : "LA FIPA"}</h1>
               <p className="truncate text-[10px] font-medium uppercase tracking-wider text-emerald-100">
                 Heures supplémentaires
               </p>
@@ -136,8 +195,8 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
         </div>
       )}
 
-      <div className={`relative z-10 flex-1 space-y-5 overflow-y-auto py-4 custom-scrollbar ${isCollapsed ? "px-2" : "px-3"}`}>
-        {navSections.map((section) => (
+      <div className={`relative z-10 min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto py-4 custom-scrollbar ${isCollapsed ? "px-2" : "px-3"}`}>
+        {visibleNavSections.map((section) => (
           <div key={section.title} className="space-y-2">
             {!isCollapsed && (
               <div className="mb-2 flex items-center gap-2 px-3">
@@ -180,10 +239,10 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
         ))}
       </div>
 
-      <div className={`relative z-10 px-3 pb-3 ${isCollapsed ? "flex justify-center" : ""}`}>
+      <div className={`relative z-10 shrink-0 px-3 pb-3 ${isCollapsed ? "flex justify-center" : ""}`}>
         <div
           className={`rounded-2xl border border-white/10 bg-black/10 p-1 shadow-inner ${
-            isCollapsed ? "flex flex-col gap-1" : "grid grid-cols-3 gap-1"
+            isCollapsed ? "flex flex-col gap-0.5" : "grid grid-cols-3 gap-0.5"
           }`}
           aria-label="Choisir le thème"
         >
@@ -195,38 +254,58 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               title={isCollapsed ? label : undefined}
               aria-label={`Thème ${label}`}
               aria-pressed={themeMode === mode}
-              className={`flex items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-medium transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
+              className={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-medium transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
                 themeMode === mode
                   ? "bg-white text-[#155435] shadow-md"
                   : "text-emerald-100 hover:bg-white/15 hover:text-white"
-              } ${isCollapsed ? "h-9 w-9 px-0" : "min-w-0"}`}
+              } ${isCollapsed ? "h-8 w-8 px-0" : "min-w-0"}`}
             >
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon className="h-3.5 w-3.5 shrink-0" />
               {!isCollapsed && <span className="truncate">{label}</span>}
             </button>
           ))}
         </div>
       </div>
 
-      <div className={`relative z-10 border-t border-white/10 bg-black/10 p-3 ${isCollapsed ? "flex justify-center" : ""}`}>
+      <div className={`relative z-10 shrink-0 border-t border-white/10 bg-black/10 p-3 ${isCollapsed ? "flex justify-center" : ""}`}>
         {isCollapsed ? (
-          <div
-            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold text-white shadow-inner ring-1 ring-white/20"
-            title="Marie Diallo (Administratrice)"
-          >
-            <span className="absolute right-0.5 top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-300 ring-2 ring-[#145b39]" />
-            MD
+          <div className="flex flex-col items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="rounded-xl p-1.5 text-red-200 transition hover:bg-red-500/25 hover:text-red-50"
+              title="Se déconnecter"
+              aria-label="Se déconnecter"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+            <div
+              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold uppercase text-white shadow-inner ring-1 ring-white/20"
+              title={`${displayName} (${roleLabel})`}
+            >
+              <span className="absolute right-0.5 top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-300 ring-2 ring-[#145b39]" />
+              {displayName.slice(0, 2)}
+            </div>
           </div>
         ) : (
           <div className="flex items-center gap-3 rounded-2xl px-2 py-2 transition-all duration-200 hover:-translate-y-0.5 hover:bg-white/10 hover:shadow-sm">
             <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold text-white shadow-inner ring-1 ring-white/20">
               <span className="absolute right-0 top-0 h-2.5 w-2.5 rounded-full bg-emerald-300 ring-2 ring-[#145b39]" />
-              MD
+              {displayName.slice(0, 2).toUpperCase()}
             </div>
-            <div className="overflow-hidden">
-              <p className="truncate text-[13px] font-semibold text-white">Marie Diallo</p>
-              <p className="truncate text-[11px] text-emerald-200">Administratrice</p>
+            <div className="min-w-0 flex-1 overflow-hidden">
+              <p className="truncate text-[13px] font-semibold text-white">{displayName}</p>
+              <p className="truncate text-[11px] text-emerald-200">{roleLabel}</p>
             </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="rounded-xl p-2 text-red-200 transition hover:bg-red-500/25 hover:text-red-50"
+              title="Se déconnecter"
+              aria-label="Se déconnecter"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
           </div>
         )}
       </div>

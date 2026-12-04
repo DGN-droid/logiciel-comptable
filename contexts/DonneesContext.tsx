@@ -46,7 +46,7 @@ interface DonneesContextType {
   suivisJours: Record<string, SuiviJour>;
   modifierSuiviJour: (agentId: string, date: string, statut: StatutSuiviJour, note: string, statutNuit?: StatutSuiviJour) => void;
   regles: ReglesMajoration;
-  modifierReglesMajoration: (nouvellesRegles: ReglesMajoration) => void;
+  modifierReglesMajoration: (nouvellesRegles: ReglesMajoration) => Promise<boolean>;
   dateReference: string;
   setDateReference: (date: string) => void;
   notesPeriodes: NotePeriode[];
@@ -130,6 +130,15 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (notesChargees) window.localStorage.setItem("fipa_notes_periodes", JSON.stringify(notesPeriodes));
   }, [notesPeriodes, notesChargees]);
+
+  useEffect(() => {
+    fetch("/api/regles-majoration")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((payload) => {
+        if (payload?.regles) setRegles(payload.regles as ReglesMajoration);
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (suivisCharges) window.localStorage.setItem("fipa_suivis_jours", JSON.stringify(suivisJours));
@@ -381,9 +390,22 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
     }));
   };
 
-  const modifierReglesMajoration = (nouvellesRegles: ReglesMajoration) => {
-    setRegles({ ...nouvellesRegles });
+  const modifierReglesMajoration = async (nouvellesRegles: ReglesMajoration) => {
+    const response = await fetch("/api/regles-majoration", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(nouvellesRegles),
+    });
+
+    if (!response.ok) {
+      notifier("Seul l'administrateur peut modifier les règles de majoration.", "error");
+      return false;
+    }
+
+    const payload = await response.json();
+    setRegles(payload.regles as ReglesMajoration);
     notifier("Règles de majoration enregistrées.");
+    return true;
   };
 
   const ajouterNotePeriode = (note: Omit<NotePeriode, "id">) => {

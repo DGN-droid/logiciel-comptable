@@ -93,7 +93,7 @@ export function telechargerExcel(
   nomFichier: string,
   lignes: ExcelCell[][],
   nomFeuille = "Décompte",
-) {
+): number {
   const classeur = creerClasseur([{ nom: nomFeuille, lignes }]);
   const contenu = XLSX.write(classeur, { bookType: "xlsx", type: "array", cellStyles: true });
   const blob = new Blob([contenu], {
@@ -105,6 +105,7 @@ export function telechargerExcel(
   lien.download = nomFichierXlsx(nomFichier);
   lien.click();
   URL.revokeObjectURL(url);
+  return contenu.byteLength;
 }
 
 /** Télécharge le bilan hebdomadaire et son cumul dans le même classeur. */
@@ -113,7 +114,7 @@ export function telechargerBilanExcel(
   feuilleSemaine: ExcelCell[][],
   feuilleCumul: ExcelCell[][],
   libelleSemaine: string,
-) {
+): number {
   const classeur = creerClasseur([
     { nom: `Décompte ${libelleSemaine}`, lignes: feuilleSemaine },
     { nom: `Cumul HS ${libelleSemaine}`, lignes: feuilleCumul },
@@ -128,6 +129,7 @@ export function telechargerBilanExcel(
   lien.download = nomFichierXlsx(nomFichier);
   lien.click();
   URL.revokeObjectURL(url);
+  return contenu.byteLength;
 }
 
 /** Télécharge le format bref inspiré du modèle Excel du cabinet. */
@@ -135,7 +137,7 @@ export function telechargerBilanExcelBref(
   nomFichier: string,
   lignesCumul: ExcelCell[][],
   libelleSemaine: string,
-) {
+): number {
   const classeur = creerClasseur([
     { nom: `Cumul HS ${libelleSemaine}`, lignes: lignesCumul, style: "modeleClient" },
   ]);
@@ -149,4 +151,5 @@ export function telechargerBilanExcelBref(
   lien.download = nomFichierXlsx(nomFichier);
   lien.click();
   URL.revokeObjectURL(url);
+  return contenu.byteLength;
 }

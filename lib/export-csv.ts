@@ -1,4 +1,4 @@
-export function telechargerCSV(nomFichier: string, lignes: string[][]) {
+export function telechargerCSV(nomFichier: string, lignes: string[][]): number {
   const contenu = "\uFEFF" + lignes
     .map((ligne) => ligne.map((cellule) => `"${String(cellule).replaceAll('"', '""')}"`).join(";"))
     .join("\r\n");
@@ -9,4 +9,5 @@ export function telechargerCSV(nomFichier: string, lignes: string[][]) {
   lien.download = nomFichier;
   lien.click();
   URL.revokeObjectURL(url);
+  return blob.size;
 }

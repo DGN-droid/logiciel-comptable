@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, Clock3, Info, Save, SlidersHorizontal } from "lucide-react";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { ReglesMajoration } from "@/lib/calcul-hs/regles-majoration";
+import { useUserAccess } from "@/lib/auth/use-user-access";
 
 type ChampNumerique = Exclude<keyof ReglesMajoration, "libelleVersion" | "dateEffet">;
 
@@ -38,6 +39,7 @@ function formatDateEffet(date: string) {
 
 export default function ReglesMajorationPage() {
   const { regles, modifierReglesMajoration } = useDonnees();
+  const { isAdmin, isLoading: accessLoading } = useUserAccess();
   const [form, setForm] = useState<ReglesMajoration>(regles);
   const [enregistre, setEnregistre] = useState(false);
 
@@ -89,10 +91,10 @@ export default function ReglesMajorationPage() {
     }));
   };
 
-  const enregistrer = (event: FormEvent<HTMLFormElement>) => {
+  const enregistrer = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    modifierReglesMajoration({ ...form });
-    setEnregistre(true);
+    if (!isAdmin) return;
+    setEnregistre(await modifierReglesMajoration({ ...form }));
   };
 
   return (
@@ -114,6 +116,12 @@ export default function ReglesMajorationPage() {
         </p>
       </div>
 
+      {!accessLoading && !isAdmin && (
+        <div className="rounded-xl border border-gray-200 bg-gray-100 p-4 text-sm font-medium text-gray-700">
+          Consultation seule : seul l’administrateur peut modifier les règles de majoration.
+        </div>
+      )}
+
       <div className="rounded-xl border border-blue-200 bg-blue-50/80 p-5 text-sm text-[#264387]">
         <div className="flex items-start gap-3">
           <Info className="mt-0.5 h-5 w-5 shrink-0" />
@@ -127,6 +135,7 @@ export default function ReglesMajorationPage() {
       </div>
 
       <form onSubmit={enregistrer} className="fipa-card-enter rounded-[26px] border border-gray-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-md">
+        <fieldset disabled={!isAdmin || accessLoading} className="contents">
         <div className="flex flex-col gap-3 border-b border-gray-100 px-6 py-5 md:flex-row md:items-center md:justify-between">
           <div>
             <h2 className="font-semibold text-gray-900">Paramètres applicables aux heures supplémentaires</h2>
@@ -134,6 +143,7 @@ export default function ReglesMajorationPage() {
           </div>
           <button
             type="submit"
+            title={!isAdmin ? "Réservé à l'administrateur" : undefined}
             className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#1c6943] px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#155435]"
           >
             <Save className="h-4 w-4" />
@@ -193,6 +203,7 @@ export default function ReglesMajorationPage() {
             Les règles de majoration ont été enregistrées et sont immédiatement utilisées par les calculs.
           </p>
         )}
+        </fieldset>
       </form>
 
       <section className="grid grid-cols-1 gap-5 md:grid-cols-3">

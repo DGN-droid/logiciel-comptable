@@ -8,6 +8,7 @@ import { ResultatSemaine } from "@/lib/calcul-hs/types";
 import { SemainePlanning } from "@/lib/calcul-hs/types";
 import { decouperCreneauJourNuit } from "@/lib/calcul-hs/decoupage-jour-nuit";
 import { ExcelCell, telechargerExcel, telechargerBilanExcel, telechargerBilanExcelBref } from "@/lib/export-excel";
+import { enregistrerExportHistorique } from "@/lib/historique-exports";
 import { cleSuiviJour, suiviJourParDefaut } from "@/lib/suivi-heures";
 import KpiCard from "@/components/KpiCard";
 import PanneauDetail from "@/components/PanneauDetail";
@@ -266,7 +267,8 @@ export default function Home() {
   }, [agentRowsFiltres, totalHsSemaine, regles]);
 
   const exporterDashboard = () => {
-    telechargerExcel(`${libelleSemaine}-decompte.xlsx`, [
+    const fileName = `${libelleSemaine}-decompte.xlsx`;
+    const fileSizeBytes = telechargerExcel(fileName, [
       ["Agent", "Poste", "Référence hebdomadaire", "Heures réalisées", "Heures supplémentaires"],
       ...agentRowsFiltres.map(({ agent, resultat }) => [
         agent.nomComplet,
@@ -276,6 +278,7 @@ export default function Home() {
         `${resultat.heuresSupplementairesTotales} h`,
       ]),
     ]);
+    void enregistrerExportHistorique({ fileName, exportType: "decompte", periodLabel: libelleSemaine, fileSizeBytes });
   };
 
   const construireBilanSemaine = (): string[][] => [
@@ -662,9 +665,13 @@ export default function Home() {
   const genererBilanEtNettoyer = (format: "detaille" | "bref") => {
     if (!bilanExcel) return;
     if (format === "detaille") {
-      telechargerBilanExcel(`LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine);
+      const fileName = `LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`;
+      const fileSizeBytes = telechargerBilanExcel(fileName, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine);
+      void enregistrerExportHistorique({ fileName, exportType: "bilan-detaille", periodLabel: libelleSemaine, fileSizeBytes });
     } else {
-      telechargerBilanExcelBref(`LaFIPA-${libelleSemaine}-bilan-bref.xlsx`, bilanExcel.feuilleBrefSemaine, libelleSemaine);
+      const fileName = `LaFIPA-${libelleSemaine}-bilan-bref.xlsx`;
+      const fileSizeBytes = telechargerBilanExcelBref(fileName, bilanExcel.feuilleBrefSemaine, libelleSemaine);
+      void enregistrerExportHistorique({ fileName, exportType: "bilan-bref", periodLabel: libelleSemaine, fileSizeBytes });
     }
     reinitialiserSemaine(semaineMock.dateDebut, semaineMock.dateFin);
     setClotureEnAttente(false);
@@ -784,7 +791,11 @@ export default function Home() {
           </div>
           <button
             type="button"
-            onClick={() => telechargerBilanExcel(`LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine)}
+            onClick={() => {
+              const fileName = `LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`;
+              const fileSizeBytes = telechargerBilanExcel(fileName, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine);
+              void enregistrerExportHistorique({ fileName, exportType: "bilan-detaille", periodLabel: libelleSemaine, fileSizeBytes });
+            }}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
           >
             <Download className="h-4 w-4" />
@@ -792,7 +803,11 @@ export default function Home() {
           </button>
           <button
             type="button"
-            onClick={() => telechargerBilanExcelBref(`LaFIPA-${libelleSemaine}-bilan-bref.xlsx`, bilanExcel.feuilleBrefSemaine, libelleSemaine)}
+            onClick={() => {
+              const fileName = `LaFIPA-${libelleSemaine}-bilan-bref.xlsx`;
+              const fileSizeBytes = telechargerBilanExcelBref(fileName, bilanExcel.feuilleBrefSemaine, libelleSemaine);
+              void enregistrerExportHistorique({ fileName, exportType: "bilan-bref", periodLabel: libelleSemaine, fileSizeBytes });
+            }}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
           >
             <Download className="h-4 w-4" />
