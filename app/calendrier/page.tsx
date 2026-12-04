@@ -92,7 +92,7 @@ export default function CalendrierPage() {
         </div>
       </header>
 
-      <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 flex items-start gap-3 text-sm text-[#264387]"><Info className="w-5 h-5 shrink-0 mt-0.5" /><p>La date sélectionnée devient la date de référence du dashboard. Les notes peuvent couvrir une journée ou toute une période de travail.</p></div>
+      <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 flex items-start gap-3 text-sm text-[#264387]"><Info className="w-5 h-5 shrink-0 mt-0.5" /><p>La date sélectionnée devient la date de référence du dashboard. Les notes peuvent couvrir une journée ou toute une période de travail. Seuls les jours ajoutés manuellement dans le calendrier sont traités comme déclarés par le gouvernement et déclenchent automatiquement les heures supplémentaires.</p></div>
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start">
         <section className="fipa-card-enter overflow-hidden rounded-[26px] border border-gray-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-md">

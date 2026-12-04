@@ -3,13 +3,24 @@
 import { useState } from "react";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { StatutAgent } from "@/lib/agents-data";
+import { PrimeAgent } from "@/lib/donnees-mock";
 import { JourSemaine } from "@/lib/calcul-hs/types";
 import ModalAjoutAgent from "@/components/ModalAjoutAgent";
-import { UserPlus, Search, Pencil, Trash2 } from "lucide-react";
+import { Building2, UserPlus, Search, Pencil, Trash2 } from "lucide-react";
+import ModalNouvelleEntreprise from "@/components/ModalNouvelleEntreprise";
 
 export default function AgentsPage() {
-  const { agents, ajouterAgent } = useDonnees();
+  const {
+    agentsEntreprise,
+    ajouterAgent,
+    entreprises,
+    entrepriseSelectionneeId,
+    entrepriseSelectionnee,
+    setEntrepriseSelectionneeId,
+    ajouterEntreprise,
+  } = useDonnees();
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isEntrepriseModalOpen, setIsEntrepriseModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedRegime, setSelectedRegime] = useState("Tous");
 
@@ -20,6 +31,7 @@ export default function AgentsPage() {
     libelleRegime: string;
     dureeReferenceSemaine: number;
     salaireBaseMensuel: number | null;
+    primes: PrimeAgent[];
     inclureHeuresSupDansPaie: boolean | null;
     statut: StatutAgent;
     joursTravail: JourSemaine[];
@@ -27,11 +39,14 @@ export default function AgentsPage() {
     ajouterAgent(nouveau);
   };
 
-  const regimesDisponibles = ["Tous", ...Array.from(new Set(agents.map((a) => a.libelleRegime)))];
-  const postesDisponibles = Array.from(new Set(agents.map((agent) => agent.poste.trim()).filter(Boolean))).sort();
-  const regimesPourAjout = Array.from(new Set(agents.map((agent) => agent.libelleRegime.trim()).filter(Boolean))).sort();
+  const regimesDisponibles = ["Tous", ...Array.from(new Set(agentsEntreprise.map((a) => a.libelleRegime)))];
+  const postesDisponibles = Array.from(new Set([
+    ...(entrepriseSelectionnee?.postes ?? []),
+    ...agentsEntreprise.map((agent) => agent.poste.trim()),
+  ].filter(Boolean))).sort();
+  const regimesPourAjout = Array.from(new Set(agentsEntreprise.map((agent) => agent.libelleRegime.trim()).filter(Boolean))).sort();
 
-  const agentsFiltres = agents.filter((agent) => {
+  const agentsFiltres = agentsEntreprise.filter((agent) => {
     const matchSearch =
       agent.nomComplet.toLowerCase().includes(searchTerm.toLowerCase()) ||
       agent.matricule.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -50,10 +65,18 @@ export default function AgentsPage() {
             Gestion des agents
           </h1>
           <p className="mt-1 text-sm text-gray-600 font-medium">
-            Entreprise : Pharmacie Centrale
+            Entreprise : {entrepriseSelectionnee?.nom ?? "Aucune entreprise"}
           </p>
         </div>
-        <div>
+        <div className="flex flex-wrap items-center justify-end gap-3">
+          <button
+            type="button"
+            onClick={() => setIsEntrepriseModalOpen(true)}
+            className="inline-flex items-center gap-2 rounded-[14px] border border-[#1c6943]/30 bg-white px-4 py-2 text-sm font-semibold text-[#1c6943] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#1c6943] hover:bg-emerald-50 hover:shadow-md"
+          >
+            <Building2 className="h-4 w-4" />
+            Nouvelle entreprise
+          </button>
           <button
             type="button"
             onClick={() => setIsModalOpen(true)}
@@ -67,6 +90,17 @@ export default function AgentsPage() {
 
       {/* 3. Barre de recherche et filtres */}
       <div className="fipa-card-enter flex flex-col items-center justify-between gap-4 rounded-[24px] border border-gray-100 bg-white p-4 shadow-sm md:flex-row">
+        <div className="fipa-filter-control text-sm w-full md:w-auto">
+          <Building2 className="h-4 w-4 text-[#1c6943]" />
+          <span className="text-xs text-gray-500 font-medium">Entreprise :</span>
+          <select
+            value={entrepriseSelectionneeId}
+            onChange={(event) => setEntrepriseSelectionneeId(event.target.value)}
+            className="bg-transparent font-semibold text-gray-900 focus:outline-none cursor-pointer"
+          >
+            {entreprises.map((entreprise) => <option key={entreprise.id} value={entreprise.id}>{entreprise.nom}</option>)}
+          </select>
+        </div>
         <div className="relative w-full md:w-96">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
           <input
@@ -206,6 +240,12 @@ export default function AgentsPage() {
         onSave={(nouveau) => {
           handleSaveAgent(nouveau);
         }}
+      />
+      <ModalNouvelleEntreprise
+        isOpen={isEntrepriseModalOpen}
+        onClose={() => setIsEntrepriseModalOpen(false)}
+        regimesDisponibles={regimesPourAjout}
+        onSave={(entreprise, agentsNouveaux) => ajouterEntreprise(entreprise, agentsNouveaux)}
       />
     </div>
   );

@@ -13,14 +13,14 @@ function formatFCFA(montant: number): string {
 }
 
 export default function PaiePage() {
-  const { agents, plannings, joursFeries, regles, modifierConfigurationPaie } = useDonnees();
+  const { agentsEntreprise, plannings, joursFeries, joursFeriesGouvernement, regles, modifierConfigurationPaie, entrepriseSelectionnee } = useDonnees();
   const [agentPaieAConfigurer, setAgentPaieAConfigurer] = useState<string | null>(null);
   const [selectedRegime, setSelectedRegime] = useState("Tous");
 
-  const regimesDisponibles = useMemo(() => ["Tous", ...Array.from(new Set(agents.map((agent) => agent.libelleRegime)))], [agents]);
+  const regimesDisponibles = useMemo(() => ["Tous", ...Array.from(new Set(agentsEntreprise.map((agent) => agent.libelleRegime)))], [agentsEntreprise]);
   const agentsActifs = useMemo(
-    () => agents.filter((agent) => agent.statut === "Actif" && (selectedRegime === "Tous" || agent.libelleRegime === selectedRegime)),
-    [agents, selectedRegime],
+    () => agentsEntreprise.filter((agent) => agent.statut === "Actif" && (selectedRegime === "Tous" || agent.libelleRegime === selectedRegime)),
+    [agentsEntreprise, selectedRegime],
   );
 
   const lignesPaie = useMemo(() => {
@@ -35,7 +35,7 @@ export default function PaiePage() {
         dim: { date: "", creneaux: [] },
       };
 
-      const resultatSemaine = calculerHeuresSupSemaine(agent, planning, joursFeries, regles);
+      const resultatSemaine = calculerHeuresSupSemaine(agent, planning, joursFeries, regles, joursFeriesGouvernement);
       const resultatPaie = calculerPaieAgent(agent, resultatSemaine);
 
       return {
@@ -44,7 +44,7 @@ export default function PaiePage() {
         resultatPaie,
       };
     });
-  }, [agentsActifs, plannings, joursFeries, regles]);
+  }, [agentsActifs, plannings, joursFeries, joursFeriesGouvernement, regles]);
 
   const totalSalaires = useMemo(() => {
     return lignesPaie.reduce((acc, ligne) => acc + (ligne.agent.salaireBaseMensuel === null ? 0 : ligne.resultatPaie.salaireTotal), 0);
@@ -58,7 +58,7 @@ export default function PaiePage() {
 
   const exporterPaie = () => {
     telechargerCSV("paie-s30.csv", [
-      ["Agent", "Salaire de base", "Heures supplémentaires", "Montant HS", "Inclure HS", "Salaire total"],
+      ["Agent", "Salaire de base", "Heures supplémentaires", "Montant HS", "Inclure HS", "Salaire total", "Primes"],
       ...lignesPaie.map(({ agent, resultatSemaine, resultatPaie }) => [
         agent.nomComplet,
         agent.salaireBaseMensuel === null ? "Paie non définie" : `${resultatPaie.salaireBaseMensuel} FCFA`,
@@ -66,6 +66,7 @@ export default function PaiePage() {
         agent.salaireBaseMensuel === null ? "Paie non définie" : `${resultatPaie.montantHeuresSup} FCFA`,
         agent.inclureHeuresSupDansPaie === null ? "Non définie" : agent.inclureHeuresSupDansPaie ? "Oui" : "Non",
         agent.salaireBaseMensuel === null ? "Paie non définie" : `${resultatPaie.salaireTotal} FCFA`,
+        agent.primes.length === 0 ? "Aucune prime" : agent.primes.map((prime) => `${prime.libelle}: ${prime.montant} FCFA`).join(" | "),
       ]),
     ]);
   };
@@ -80,7 +81,7 @@ export default function PaiePage() {
             Calcul de la paie (Simulateur)
           </h1>
           <p className="mt-1 text-sm text-gray-600 font-medium">
-            Entreprise : Pharmacie Centrale — Synthèse des salaires et incorporation des heures supplémentaires
+            Entreprise : {entrepriseSelectionnee?.nom ?? "Aucune entreprise"} — Synthèse des salaires et incorporation des heures supplémentaires
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -155,6 +156,7 @@ export default function PaiePage() {
               <tr className="bg-gray-50/70 border-b border-gray-100 text-[11px] font-bold text-gray-500 uppercase tracking-wider">
                 <th className="py-3 px-6">Agent</th>
                 <th className="py-3 px-4 text-right">Salaire de base</th>
+                <th className="py-3 px-4 text-right">Prime</th>
                 <th className="py-3 px-4 text-center">HS totales</th>
                 <th className="py-3 px-4 text-right">Montant HS calculé</th>
                 <th className="py-3 px-4 text-center">Inclure HS</th>
@@ -166,6 +168,7 @@ export default function PaiePage() {
               {lignesPaie.map(({ agent, resultatSemaine, resultatPaie }) => {
                 const hasHs = resultatSemaine.heuresSupplementairesTotales > 0;
                 const paieDefinie = agent.salaireBaseMensuel !== null && agent.inclureHeuresSupDansPaie !== null;
+                const totalPrimes = agent.primes.reduce((total, prime) => total + prime.montant, 0);
 
                 return (
                   <tr key={agent.id} className="fipa-list-row hover:bg-gray-50/80 transition-colors">
@@ -175,6 +178,16 @@ export default function PaiePage() {
                     </td>
                     <td className="py-4 px-4 text-right font-mono text-gray-800">
                       {paieDefinie ? formatFCFA(resultatPaie.salaireBaseMensuel) : <span className="font-sans text-xs text-gray-400">Paie non définie</span>}
+                    </td>
+                    <td className="py-4 px-4 text-right font-mono text-gray-800">
+                      {agent.primes.length === 0 ? (
+                        <span className="font-sans text-xs text-gray-400">Aucune prime</span>
+                      ) : (
+                        <span title={agent.primes.map((prime) => `${prime.libelle} : ${formatFCFA(prime.montant)}`).join(" · ")}>
+                          {formatFCFA(totalPrimes)}
+                          <span className="ml-1 font-sans text-[10px] text-gray-400">({agent.primes.length})</span>
+                        </span>
+                      )}
                     </td>
                     <td className="py-4 px-4 text-center">
                       <span
@@ -224,11 +237,11 @@ export default function PaiePage() {
 
       <ModalConfigurationPaie
         isOpen={agentPaieAConfigurer !== null}
-        agent={agents.find((agent) => agent.id === agentPaieAConfigurer) ?? null}
+        agent={agentsEntreprise.find((agent) => agent.id === agentPaieAConfigurer) ?? null}
         onClose={() => setAgentPaieAConfigurer(null)}
-        onSave={(salaireBaseMensuel, inclureHeuresSupDansPaie) => {
+        onSave={(salaireBaseMensuel, inclureHeuresSupDansPaie, primes) => {
           if (agentPaieAConfigurer) {
-            modifierConfigurationPaie(agentPaieAConfigurer, salaireBaseMensuel, inclureHeuresSupDansPaie);
+            modifierConfigurationPaie(agentPaieAConfigurer, salaireBaseMensuel, inclureHeuresSupDansPaie, primes);
           }
         }}
       />

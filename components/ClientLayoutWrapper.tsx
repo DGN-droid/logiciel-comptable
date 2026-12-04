@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Sidebar from "@/components/Sidebar";
+import NotificationStack from "@/components/NotificationStack";
 
 export default function ClientLayoutWrapper({
   children,
@@ -33,6 +34,7 @@ export default function ClientLayoutWrapper({
       >
         {children}
       </main>
+      <NotificationStack />
     </>
   );
 }

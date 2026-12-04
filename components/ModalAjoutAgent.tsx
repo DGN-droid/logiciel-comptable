@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { X, UserPlus } from "lucide-react";
 import { StatutAgent } from "@/lib/agents-data";
 import { JourSemaine, JOURS_SEMAINE } from "@/lib/calcul-hs/types";
+import { PrimeAgent } from "@/lib/donnees-mock";
 
 const libellesJours: Record<JourSemaine, string> = {
   lun: "Lundi",
@@ -14,6 +15,9 @@ const libellesJours: Record<JourSemaine, string> = {
   sam: "Samedi",
   dim: "Dimanche",
 };
+
+const OPTION_SAISIE_POSTE = "__saisir_poste__";
+const OPTION_SAISIE_LIBELLE = "__saisir_libelle__";
 
 interface ModalAjoutAgentProps {
   isOpen: boolean;
@@ -27,6 +31,7 @@ interface ModalAjoutAgentProps {
     libelleRegime: string;
     dureeReferenceSemaine: number;
     salaireBaseMensuel: number | null;
+    primes: PrimeAgent[];
     inclureHeuresSupDansPaie: boolean | null;
     statut: StatutAgent;
     joursTravail: JourSemaine[];
@@ -37,9 +42,12 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
   const [nomComplet, setNomComplet] = useState("");
   const [matricule, setMatricule] = useState("");
   const [poste, setPoste] = useState("Vendeur");
+  const [postePersonnalise, setPostePersonnalise] = useState("");
   const [libelleRegime, setLibelleRegime] = useState("Équivalence Vente");
+  const [libelleRegimePersonnalise, setLibelleRegimePersonnalise] = useState("");
   const [dureeReferenceSemaine, setDureeReferenceSemaine] = useState<number>(40);
   const [salaireBaseMensuel, setSalaireBaseMensuel] = useState<number | "">("");
+  const [primes, setPrimes] = useState<PrimeAgent[]>([]);
   const [inclureHeuresSupDansPaie, setInclureHeuresSupDansPaie] = useState<boolean | null>(null);
   const [statut, setStatut] = useState<StatutAgent>("Actif");
   const [modeJours, setModeJours] = useState<"semaine" | "tous" | "personnalise">("semaine");
@@ -47,15 +55,21 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
 
   useEffect(() => {
     if (!isOpen) return;
-    if (postesDisponibles.length > 0 && !postesDisponibles.includes(poste)) setPoste(postesDisponibles[0]);
-    if (regimesDisponibles.length > 0 && !regimesDisponibles.includes(libelleRegime)) setLibelleRegime(regimesDisponibles[0]);
+    if (postesDisponibles.length > 0 && poste !== OPTION_SAISIE_POSTE && !postesDisponibles.includes(poste)) setPoste(postesDisponibles[0]);
+    if (regimesDisponibles.length > 0 && libelleRegime !== OPTION_SAISIE_LIBELLE && !regimesDisponibles.includes(libelleRegime)) setLibelleRegime(regimesDisponibles[0]);
   }, [isOpen, postesDisponibles, regimesDisponibles, poste, libelleRegime]);
 
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nomComplet.trim() || !matricule.trim() || !libelleRegime.trim()) return;
+    const posteFinal = poste === OPTION_SAISIE_POSTE ? postePersonnalise.trim() : poste.trim();
+    const libelleRegimeFinal = libelleRegime === OPTION_SAISIE_LIBELLE ? libelleRegimePersonnalise.trim() : libelleRegime.trim();
+
+    if (!nomComplet.trim() || !matricule.trim() || !posteFinal || !libelleRegimeFinal) {
+      alert("Renseignez le poste et le libellé du régime avant d'enregistrer l'agent.");
+      return;
+    }
 
     const dureeNum = Number(dureeReferenceSemaine);
     if (isNaN(dureeNum) || dureeNum < 20 || dureeNum > 60) {
@@ -74,13 +88,19 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
       return;
     }
 
+    if (primes.some((prime) => !prime.libelle.trim() || !Number.isFinite(prime.montant) || prime.montant < 0)) {
+      alert("Chaque prime doit avoir un libellé et un montant valide.");
+      return;
+    }
+
     onSave({
       nomComplet,
       matricule,
-      poste,
-      libelleRegime,
+      poste: posteFinal,
+      libelleRegime: libelleRegimeFinal,
       dureeReferenceSemaine: dureeNum,
       salaireBaseMensuel: salaireBaseMensuel === "" ? null : salaireNum,
+      primes: primes.map((prime) => ({ ...prime, libelle: prime.libelle.trim() })),
       inclureHeuresSupDansPaie,
       statut,
       joursTravail,
@@ -89,9 +109,12 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
     setNomComplet("");
     setMatricule("");
     setPoste(postesDisponibles[0] ?? "");
+    setPostePersonnalise("");
     setLibelleRegime(regimesDisponibles[0] ?? "");
+    setLibelleRegimePersonnalise("");
     setDureeReferenceSemaine(40);
     setSalaireBaseMensuel("");
+    setPrimes([]);
     setInclureHeuresSupDansPaie(null);
     setStatut("Actif");
     setModeJours("semaine");
@@ -108,6 +131,25 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
   const basculerJour = (jour: JourSemaine) => {
     setModeJours("personnalise");
     setJoursTravail((prev) => prev.includes(jour) ? prev.filter((item) => item !== jour) : [...prev, jour]);
+  };
+
+  const ajouterPrime = () => {
+    setPrimes((precedentes) => [
+      ...precedentes,
+      { id: `${Date.now()}-${precedentes.length}`, libelle: "", montant: 0 },
+    ]);
+  };
+
+  const modifierPrime = (id: string, champ: "libelle" | "montant", valeur: string) => {
+    setPrimes((precedentes) => precedentes.map((prime) => (
+      prime.id === id
+        ? { ...prime, [champ]: champ === "montant" ? (valeur === "" ? 0 : Number(valeur)) : valeur }
+        : prime
+    )));
+  };
+
+  const supprimerPrime = (id: string) => {
+    setPrimes((precedentes) => precedentes.filter((prime) => prime.id !== id));
   };
 
   return (
@@ -160,29 +202,33 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
               <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
                 Poste <span className="text-red-500">*</span>
               </label>
-              <select
-                required
-                value={poste}
-                onChange={(e) => setPoste(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/30"
-              >
-                <option value="">Sélectionner un poste</option>
-                {postesDisponibles.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
+              {poste === OPTION_SAISIE_POSTE ? (
+                <div className="flex gap-2">
+                  <input type="text" required autoFocus value={postePersonnalise} onChange={(e) => setPostePersonnalise(e.target.value)} placeholder="Saisir le poste" className="min-w-0 flex-1 rounded-[14px] border border-[#264387]/40 bg-blue-50/40 px-3 py-2 text-xs text-gray-900 focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/20" />
+                  <button type="button" onClick={() => { setPoste(postesDisponibles[0] ?? ""); setPostePersonnalise(""); }} className="rounded-[14px] border border-gray-300 bg-white px-2.5 text-[10px] font-semibold text-gray-600 transition-colors hover:bg-gray-50" title="Revenir à la liste">Liste</button>
+                </div>
+              ) : (
+                <select required value={poste} onChange={(e) => setPoste(e.target.value)} className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/30">
+                  {postesDisponibles.map((option) => <option key={option} value={option}>{option}</option>)}
+                  <option value={OPTION_SAISIE_POSTE}>Saisir un poste</option>
+                </select>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
                 Libellé du régime <span className="text-red-500">*</span>
               </label>
-              <select
-                required
-                value={libelleRegime}
-                onChange={(e) => setLibelleRegime(e.target.value)}
-                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/30"
-              >
-                <option value="">Sélectionner un régime</option>
-                {regimesDisponibles.map((option) => <option key={option} value={option}>{option}</option>)}
-              </select>
+              {libelleRegime === OPTION_SAISIE_LIBELLE ? (
+                <div className="flex gap-2">
+                  <input type="text" required autoFocus value={libelleRegimePersonnalise} onChange={(e) => setLibelleRegimePersonnalise(e.target.value)} placeholder="Saisir le libellé du régime" className="min-w-0 flex-1 rounded-[14px] border border-[#264387]/40 bg-blue-50/40 px-3 py-2 text-xs text-gray-900 focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/20" />
+                  <button type="button" onClick={() => { setLibelleRegime(regimesDisponibles[0] ?? ""); setLibelleRegimePersonnalise(""); }} className="rounded-[14px] border border-gray-300 bg-white px-2.5 text-[10px] font-semibold text-gray-600 transition-colors hover:bg-gray-50" title="Revenir à la liste">Liste</button>
+                </div>
+              ) : (
+                <select required value={libelleRegime} onChange={(e) => setLibelleRegime(e.target.value)} className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-xs focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/30">
+                  {regimesDisponibles.map((option) => <option key={option} value={option}>{option}</option>)}
+                  <option value={OPTION_SAISIE_LIBELLE}>Saisir un libellé</option>
+                </select>
+              )}
             </div>
             <div>
               <label className="block text-xs font-semibold text-gray-700 uppercase tracking-wider mb-1.5">
@@ -239,6 +285,30 @@ export default function ModalAjoutAgent({ isOpen, onClose, postesDisponibles, re
                 <option value="oui">Oui</option>
                 <option value="non">Non</option>
               </select>
+            </div>
+            <div className="lg:col-span-2 rounded-2xl border border-amber-200 bg-amber-50/60 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-amber-900 uppercase tracking-wider">
+                    Primes mensuelles <span className="font-normal normal-case text-amber-700">(facultatif)</span>
+                  </label>
+                  <p className="mt-1 text-[10px] text-amber-800">Ajoutez autant de primes que nécessaire. Elles sont conservées séparément.</p>
+                </div>
+                <button type="button" onClick={ajouterPrime} className="rounded-[12px] border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 transition-all hover:-translate-y-0.5 hover:bg-amber-100">
+                  + Ajouter une prime
+                </button>
+              </div>
+              {primes.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {primes.map((prime, index) => (
+                    <div key={prime.id} className="grid grid-cols-[minmax(0,1fr)_140px_auto] items-center gap-2">
+                      <input type="text" required value={prime.libelle} onChange={(event) => modifierPrime(prime.id, "libelle", event.target.value)} placeholder={`Libellé de la prime ${index + 1}`} className="w-full rounded-[12px] border border-amber-300 bg-white px-3 py-2 text-xs text-gray-900 focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/20" />
+                      <input type="number" required min="0" step="1000" value={prime.montant} onChange={(event) => modifierPrime(prime.id, "montant", event.target.value)} placeholder="Montant FCFA" className="w-full rounded-[12px] border border-amber-300 bg-white px-3 py-2 text-xs text-gray-900 focus:border-[#264387] focus:outline-none focus:ring-2 focus:ring-[#264387]/20" />
+                      <button type="button" onClick={() => supprimerPrime(prime.id)} className="rounded-[10px] p-2 text-gray-400 transition-colors hover:bg-red-50 hover:text-red-600" title="Supprimer cette prime">×</button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

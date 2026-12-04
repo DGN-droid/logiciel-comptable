@@ -3,17 +3,21 @@
 import { useState, useMemo } from "react";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { calculerHeuresSupSemaine } from "@/lib/calcul-hs/calcul-semaine";
-import { AgentComplet, entrepriseMock, semaineMock } from "@/lib/donnees-mock";
+import { AgentComplet, semaineMock } from "@/lib/donnees-mock";
 import { ResultatSemaine } from "@/lib/calcul-hs/types";
-import { telechargerCSV } from "@/lib/export-csv";
+import { SemainePlanning } from "@/lib/calcul-hs/types";
+import { decouperCreneauJourNuit } from "@/lib/calcul-hs/decoupage-jour-nuit";
+import { ExcelCell, telechargerExcel, telechargerBilanExcel, telechargerBilanExcelBref } from "@/lib/export-excel";
 import { cleSuiviJour, suiviJourParDefaut } from "@/lib/suivi-heures";
 import KpiCard from "@/components/KpiCard";
 import PanneauDetail from "@/components/PanneauDetail";
-import { Download, CheckCircle2, ChevronDown } from "lucide-react";
+import ModalDetailHeuresAgent from "@/components/ModalDetailHeuresAgent";
+import { Download, CheckCircle2, ChevronDown, Eye, FileSpreadsheet } from "lucide-react";
 
 interface AgentDashboardRow {
   agent: AgentComplet;
   resultat: ResultatSemaine;
+  planning: SemainePlanning;
   joursHeures: {
     lun: number;
     mar: number;
@@ -81,16 +85,43 @@ function DashboardFilter({ label, value, options, onChange }: DashboardFilterPro
 }
 
 export default function Home() {
-  const { agents, plannings, joursFeries, suivisJours, regles, dateReference, setDateReference } = useDonnees();
-  const [selectedEntreprise, setSelectedEntreprise] = useState(entrepriseMock);
+  const {
+    agentsEntreprise,
+    entreprises,
+    entrepriseSelectionnee,
+    plannings,
+    joursFeries,
+    joursFeriesGouvernement,
+    suivisJours,
+    regles,
+    dateReference,
+    setDateReference,
+    reinitialiserSemaine,
+    notifier,
+    setEntrepriseSelectionneeId,
+  } = useDonnees();
+  const selectedEntreprise = entrepriseSelectionnee?.nom ?? "";
+  const entreprisesDisponibles = entreprises.map((entreprise) => entreprise.nom);
+  const setSelectedEntreprise = (nom: string) => {
+    const entreprise = entreprises.find((item) => item.nom === nom);
+    if (entreprise) setEntrepriseSelectionneeId(entreprise.id);
+  };
   const [selectedService, setSelectedService] = useState("Tous");
   const [selectedRegime, setSelectedRegime] = useState("Tous");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
+  const [detailModalAgentId, setDetailModalAgentId] = useState<string | null>(null);
+  const [clotureEnAttente, setClotureEnAttente] = useState(false);
   const [semaineCloturee, setSemaineCloturee] = useState(false);
+  const [bilanSemaine, setBilanSemaine] = useState<string[][] | null>(null);
+  const [bilanExcel, setBilanExcel] = useState<{
+    feuilleSemaine: ExcelCell[][];
+    feuilleCumul: ExcelCell[][];
+    feuilleBrefSemaine: ExcelCell[][];
+  } | null>(null);
   const planningEstDisponible = dateReference >= semaineMock.dateDebut && dateReference <= semaineMock.dateFin;
 
   // Calculer les résultats pour tous les agents actifs (ou tous)
-  const agentsActifs = useMemo(() => agents.filter((a) => a.statut === "Actif"), [agents]);
+  const agentsActifs = useMemo(() => agentsEntreprise.filter((a) => a.statut === "Actif"), [agentsEntreprise]);
 
   const agentRows: AgentDashboardRow[] = useMemo(() => {
     return agentsActifs.map((agent) => {
@@ -112,7 +143,7 @@ export default function Home() {
         dim: { date: "", creneaux: [] },
       };
 
-      const resultat = calculerHeuresSupSemaine(agent, planning, joursFeries, regles);
+      const resultat = calculerHeuresSupSemaine(agent, planning, joursFeries, regles, joursFeriesGouvernement);
 
       // Calculer les heures par jour pour l'affichage dans le tableau
       const calculHeuresJour = (creneaux: { heureDebut: string; heureFin: string }[]) => {
@@ -131,6 +162,7 @@ export default function Home() {
       return {
         agent,
         resultat,
+        planning,
         joursHeures: {
           lun: calculHeuresJour(planning.lun.creneaux),
           mar: calculHeuresJour(planning.mar.creneaux),
@@ -155,7 +187,7 @@ export default function Home() {
         ),
       };
     });
-  }, [agentsActifs, plannings, joursFeries, suivisJours, planningEstDisponible, regles]);
+  }, [agentsActifs, plannings, joursFeries, joursFeriesGouvernement, suivisJours, planningEstDisponible, regles]);
 
   const servicesDisponibles = useMemo(
     () => ["Tous", ...Array.from(new Set(agentsActifs.map((agent) => agent.poste))).sort()],
@@ -177,7 +209,6 @@ export default function Home() {
 
   const libelleSemaine = semaineMock.libelle;
   const libelleDateReference = dateLocale(dateReference).toLocaleDateString("fr-FR", { dateStyle: "full" });
-  const entreprisesDisponibles = [entrepriseMock];
 
   // Sélectionner le premier agent si l'actuel n'existe plus
   const activeSelectedId = useMemo(() => {
@@ -235,7 +266,7 @@ export default function Home() {
   }, [agentRowsFiltres, totalHsSemaine, regles]);
 
   const exporterDashboard = () => {
-    telechargerCSV(`${libelleSemaine}-decompte.csv`, [
+    telechargerExcel(`${libelleSemaine}-decompte.xlsx`, [
       ["Agent", "Poste", "Référence hebdomadaire", "Heures réalisées", "Heures supplémentaires"],
       ...agentRowsFiltres.map(({ agent, resultat }) => [
         agent.nomComplet,
@@ -245,6 +276,400 @@ export default function Home() {
         `${resultat.heuresSupplementairesTotales} h`,
       ]),
     ]);
+  };
+
+  const construireBilanSemaine = (): string[][] => [
+    [
+      "Agent",
+      "Matricule",
+      "Poste",
+      "Jour",
+      "Date",
+      "Créneaux saisis",
+      "Heures réalisées",
+      "Heures normales",
+      "HS jour ouvré - tranche 1",
+      "HS jour ouvré - tranche 2",
+      "HS nuit ouvré",
+      "HS jour férié",
+      "HS nuit férié",
+      "Cumul semaine",
+      "Seuil réglementaire",
+      "Statut de suivi",
+      "Note",
+    ],
+    ...agentRows.flatMap(({ agent, resultat, planning }) =>
+      joursSemaine.map((jour, index) => {
+        const jourPlanning = planning[jour];
+        const detail = resultat.cumulParJour[index];
+        const suivi = jourPlanning.date
+          ? suivisJours[cleSuiviJour(agent.id, jourPlanning.date)] ?? suiviJourParDefaut(agent.id, jourPlanning.date)
+          : suiviJourParDefaut(agent.id, "");
+        const creneaux = jourPlanning.creneaux.map((creneau) => `${creneau.heureDebut}-${creneau.heureFin}`).join(" | ");
+
+        return [
+          agent.nomComplet,
+          agent.matricule,
+          agent.poste,
+          jour.toUpperCase(),
+          jourPlanning.date,
+          creneaux || "Aucun créneau",
+          `${detail?.heuresJour ?? 0} h`,
+          `${detail?.heuresNormales ?? 0} h`,
+          `${detail?.heuresSupJourOuvreTranche1 ?? 0} h`,
+          `${detail?.heuresSupJourOuvreTranche2 ?? 0} h`,
+          `${detail?.repartitionHeuresSupplementaires.nuitOuvre ?? 0} h`,
+          `${detail?.repartitionHeuresSupplementaires.jourFerie ?? 0} h`,
+          `${detail?.repartitionHeuresSupplementaires.nuitFerie ?? 0} h`,
+          `${detail?.heuresCumulees ?? 0} h`,
+          `${resultat.seuilReglementaire} h`,
+          suivi.statut,
+          suivi.note,
+        ];
+      }),
+    ),
+  ];
+
+  const construireBilanExcel = (): { feuilleSemaine: ExcelCell[][]; feuilleCumul: ExcelCell[][] } => {
+    const arrondir = (valeur: number) => Number(valeur.toFixed(2));
+    const taux = {
+      jourOuvreTranche1: regles.tauxJourOuvreTranche1,
+      jourOuvreTranche2: regles.tauxJourOuvreTranche2,
+      nuitOuvre: regles.tauxNuitOuvre,
+      jourFerie: regles.tauxJourFerie,
+      nuitFerie: regles.tauxNuitFerie,
+    };
+
+    const libelleDateExcel = (date: string, fallback: string) => {
+      if (!date) return fallback.toUpperCase();
+      return dateLocale(date).toLocaleDateString("fr-FR", {
+        weekday: "long",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+    };
+
+    const entetesSemaine: ExcelCell[] = [
+      "Horaire",
+      ...joursSemaine.map((jour) => libelleDateExcel(agentRows[0]?.planning[jour].date ?? "", jour)),
+      "TOTAL HEURES REELLES",
+      "Nombre d'heures réglementaires",
+      "Total HS",
+      `HS jour à ${taux.jourOuvreTranche1}% (semaine)`,
+      `HS jour à ${taux.jourOuvreTranche2}% (semaine)`,
+      `HS nuit à ${taux.nuitOuvre}%`,
+      `HS jour à ${taux.jourFerie}% (D & JF)`,
+      `HS nuit à ${taux.nuitFerie}% (D & JF)`,
+      "",
+      "Contrôle",
+    ];
+
+    const entetesCumul: ExcelCell[] = [
+      "Horaire",
+      `HS jour à ${taux.jourOuvreTranche1}% (semaine)`,
+      `HS jour à ${taux.jourOuvreTranche2}% (semaine)`,
+      `HS nuit à ${taux.nuitOuvre}%`,
+      `HS jour à ${taux.jourFerie}% (D & JF)`,
+      `HS nuit à ${taux.nuitFerie}% (D & JF)`,
+      "CUMUL",
+      "Contrôle",
+    ];
+
+    const lignesSemaine: ExcelCell[][] = [entetesSemaine];
+    const lignesCumul: ExcelCell[][] = [entetesCumul];
+    const tauxFinanciers = Array.from(new Set(Object.values(taux)));
+    const cumulFinancierParAgent: Array<{
+      nom: string;
+      heuresParTaux: Map<number, number>;
+      total: number;
+    }> = [];
+
+    agentRows.forEach(({ agent, resultat }) => {
+      const ventilations = resultat.cumulParJour.map((detail) => {
+        const realise = detail.creneaux.reduce(
+          (total, creneau) => {
+            const decoupage = decouperCreneauJourNuit(creneau.heureDebut, creneau.heureFin);
+            return {
+              jour: total.jour + decoupage.heuresJour,
+              nuit: total.nuit + decoupage.heuresNuit,
+            };
+          },
+          { jour: 0, nuit: 0 },
+        );
+        const hsJour = detail.repartitionHeuresSupplementaires.jourOuvre + detail.repartitionHeuresSupplementaires.jourFerie;
+        const hsNuit = detail.repartitionHeuresSupplementaires.nuitOuvre + detail.repartitionHeuresSupplementaires.nuitFerie;
+        return {
+          realiseJour: arrondir(realise.jour),
+          realiseNuit: arrondir(realise.nuit),
+          normalJour: arrondir(Math.max(0, realise.jour - hsJour)),
+          normalNuit: arrondir(Math.max(0, realise.nuit - hsNuit)),
+        };
+      });
+
+      const totalJour = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.realiseJour, 0));
+      const totalNuit = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.realiseNuit, 0));
+      const normalJour = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.normalJour, 0));
+      const normalNuit = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.normalNuit, 0));
+      const hsJourOuvreTranche1 = arrondir(resultat.cumulParJour.reduce((total, detail) => total + detail.heuresSupJourOuvreTranche1, 0));
+      const hsJourOuvreTranche2 = arrondir(resultat.cumulParJour.reduce((total, detail) => total + detail.heuresSupJourOuvreTranche2, 0));
+      const hsJourFerie = arrondir(resultat.repartitionHeuresSupplementaires.jourFerie);
+      const hsNuitOuvre = arrondir(resultat.repartitionHeuresSupplementaires.nuitOuvre);
+      const hsNuitFerie = arrondir(resultat.repartitionHeuresSupplementaires.nuitFerie);
+      const totalHsJour = arrondir(hsJourOuvreTranche1 + hsJourOuvreTranche2 + hsJourFerie);
+      const totalHsNuit = arrondir(hsNuitOuvre + hsNuitFerie);
+
+      lignesSemaine.push(
+        [
+          agent.nomComplet,
+          ...ventilations.map((ventilation) => ventilation.realiseJour),
+          totalJour,
+          normalJour,
+          totalHsJour,
+          hsJourOuvreTranche1,
+          hsJourOuvreTranche2,
+          0,
+          hsJourFerie,
+          0,
+          "",
+          arrondir(totalJour - normalJour - totalHsJour),
+        ],
+        [
+          `${agent.nomComplet} (Nuit)`,
+          ...ventilations.map((ventilation) => ventilation.realiseNuit),
+          totalNuit,
+          normalNuit,
+          totalHsNuit,
+          0,
+          0,
+          hsNuitOuvre,
+          0,
+          hsNuitFerie,
+          "",
+          arrondir(totalNuit - normalNuit - totalHsNuit),
+        ],
+      );
+
+      lignesCumul.push(
+        [agent.nomComplet, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, totalHsJour, 0],
+        [`${agent.nomComplet} (Nuit)`, 0, 0, hsNuitOuvre, 0, hsNuitFerie, totalHsNuit, 0],
+      );
+
+      // Cette synthèse regroupe uniquement les heures portant le même taux.
+      // Le détail par catégorie reste conservé dans les lignes précédentes.
+      const heuresParTaux = new Map<number, number>();
+      resultat.detailsParTaux.forEach((detail) => {
+        heuresParTaux.set(detail.taux, (heuresParTaux.get(detail.taux) ?? 0) + detail.nombreHeures);
+      });
+      cumulFinancierParAgent.push({
+        nom: agent.nomComplet,
+        heuresParTaux,
+        total: resultat.heuresSupplementairesTotales,
+      });
+    });
+
+    lignesCumul.push([]);
+    lignesCumul.push([
+      "CUMUL FINANCIER PAR TAUX",
+      ...tauxFinanciers.map(() => ""),
+      "",
+    ]);
+    lignesCumul.push([
+      "Agent",
+      ...tauxFinanciers.map((tauxCourant) => `${tauxCourant}%`),
+      "Total HS",
+    ]);
+
+    const totalParTaux = new Map<number, number>();
+    let totalGeneral = 0;
+    cumulFinancierParAgent.forEach(({ nom, heuresParTaux, total }) => {
+      const ligne: ExcelCell[] = [nom];
+      tauxFinanciers.forEach((tauxCourant) => {
+        const heures = Number((heuresParTaux.get(tauxCourant) ?? 0).toFixed(2));
+        ligne.push(heures);
+        totalParTaux.set(tauxCourant, (totalParTaux.get(tauxCourant) ?? 0) + heures);
+      });
+      ligne.push(Number(total.toFixed(2)));
+      totalGeneral += total;
+      lignesCumul.push(ligne);
+    });
+
+    lignesCumul.push([
+      "TOTAL GÉNÉRAL",
+      ...tauxFinanciers.map((tauxCourant) => Number((totalParTaux.get(tauxCourant) ?? 0).toFixed(2))),
+      Number(totalGeneral.toFixed(2)),
+    ]);
+    lignesCumul.push([]);
+    lignesCumul.push([
+      "POINT DE VIGILANCE",
+      "Les heures ayant le même taux sont cumulées ici pour la synthèse financière. Le détail par catégorie reste conservé séparément afin de distinguer leur origine (par exemple : nuit ouvrée à 50 % et jour dimanche/férié à 50 %).",
+    ]);
+
+    return { feuilleSemaine: lignesSemaine, feuilleCumul: lignesCumul };
+  };
+
+  const construireBilanBrefExcel = (): ExcelCell[][] => {
+    const arrondir = (valeur: number) => Number(valeur.toFixed(2));
+    const taux = {
+      jourOuvreTranche1: regles.tauxJourOuvreTranche1,
+      jourOuvreTranche2: regles.tauxJourOuvreTranche2,
+      nuitOuvre: regles.tauxNuitOuvre,
+      jourFerie: regles.tauxJourFerie,
+      nuitFerie: regles.tauxNuitFerie,
+    };
+
+    const libelleDateBref = (date: string, fallback: string) => {
+      if (!date) return fallback.toUpperCase();
+      const libelle = dateLocale(date).toLocaleDateString("fr-FR", {
+        weekday: "long",
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      }).replace(/\./g, "");
+      return libelle.charAt(0).toUpperCase() + libelle.slice(1);
+    };
+
+    const entetesSemaine: ExcelCell[] = [
+      "Horaire",
+      ...joursSemaine.map((jour) => libelleDateBref(agentRows[0]?.planning[jour].date ?? "", jour)),
+      "TOTAL HEURES REELLES",
+      "Nombre d'heures réglementaires",
+      "Total HS",
+      `HS jour à ${taux.jourOuvreTranche1}% (semaine)`,
+      `HS jour à ${taux.jourOuvreTranche2}% (semaine)`,
+      `HS nuit à ${taux.nuitOuvre}%`,
+      `HS jour à ${taux.jourFerie}% (D & JF)`,
+      `HS nuit à ${taux.nuitFerie}% (D & JF)`,
+      "",
+      "Contrôle",
+    ];
+    const lignesSemaine: ExcelCell[][] = [entetesSemaine];
+    const lignesCumul: ExcelCell[][] = [[
+      "Horaire",
+      `HS jour à ${taux.jourOuvreTranche1}% (semaine)`,
+      `HS jour à ${taux.jourOuvreTranche2}% (semaine)`,
+      `HS nuit à ${taux.nuitOuvre}%`,
+      `HS jour à ${taux.jourFerie}% (D & JF)`,
+      `HS nuit à ${taux.nuitFerie}% (D & JF)`,
+      "",
+      "CUMUL",
+      "Contrôle",
+    ]];
+    const totauxParJour = joursSemaine.map(() => 0);
+    let totalHeuresReelles = 0;
+    let totalHeuresReglementaires = 0;
+    let totalHeuresSup = 0;
+    let totalGeneral = 0;
+
+    agentRows.forEach(({ agent, resultat }) => {
+      const ventilations = resultat.cumulParJour.map((detail) => {
+        const realise = detail.creneaux.reduce(
+          (total, creneau) => {
+            const decoupage = decouperCreneauJourNuit(creneau.heureDebut, creneau.heureFin);
+            return {
+              jour: total.jour + decoupage.heuresJour,
+              nuit: total.nuit + decoupage.heuresNuit,
+            };
+          },
+          { jour: 0, nuit: 0 },
+        );
+        const hsJourOuvre = detail.heuresSupJourOuvreTranche1 + detail.heuresSupJourOuvreTranche2;
+        const hsJour = hsJourOuvre + detail.repartitionHeuresSupplementaires.jourFerie;
+        const hsNuit = detail.repartitionHeuresSupplementaires.nuitOuvre + detail.repartitionHeuresSupplementaires.nuitFerie;
+        return {
+          realiseJour: arrondir(realise.jour),
+          realiseNuit: arrondir(realise.nuit),
+          normalJour: arrondir(Math.max(0, realise.jour - hsJour)),
+          normalNuit: arrondir(Math.max(0, realise.nuit - hsNuit)),
+          hsJourOuvreTranche1: arrondir(detail.heuresSupJourOuvreTranche1),
+          hsJourOuvreTranche2: arrondir(detail.heuresSupJourOuvreTranche2),
+          hsNuitOuvre: arrondir(detail.repartitionHeuresSupplementaires.nuitOuvre),
+          hsJourFerie: arrondir(detail.repartitionHeuresSupplementaires.jourFerie),
+          hsNuitFerie: arrondir(detail.repartitionHeuresSupplementaires.nuitFerie),
+          hsJour: arrondir(hsJour),
+          hsNuit: arrondir(hsNuit),
+        };
+      });
+
+      const totalJour = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.realiseJour, 0));
+      const totalNuit = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.realiseNuit, 0));
+      const normalJour = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.normalJour, 0));
+      const normalNuit = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.normalNuit, 0));
+      const hsJourOuvreTranche1 = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.hsJourOuvreTranche1, 0));
+      const hsJourOuvreTranche2 = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.hsJourOuvreTranche2, 0));
+      const hsNuitOuvre = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.hsNuitOuvre, 0));
+      const hsJourFerie = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.hsJourFerie, 0));
+      const hsNuitFerie = arrondir(ventilations.reduce((total, ventilation) => total + ventilation.hsNuitFerie, 0));
+      const totalHsJour = arrondir(hsJourOuvreTranche1 + hsJourOuvreTranche2 + hsJourFerie);
+      const totalHsNuit = arrondir(hsNuitOuvre + hsNuitFerie);
+
+      lignesSemaine.push(
+        [agent.nomComplet, ...ventilations.map((ventilation) => ventilation.realiseJour), totalJour, normalJour, totalHsJour, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, "", 0],
+        [`${agent.nomComplet} (Nuit)`, ...ventilations.map((ventilation) => ventilation.realiseNuit), totalNuit, normalNuit, totalHsNuit, 0, 0, hsNuitOuvre, 0, hsNuitFerie, "", 0],
+      );
+      lignesCumul.push(
+        [agent.nomComplet, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, "", totalHsJour, 0],
+        [`${agent.nomComplet} (Nuit)`, 0, 0, hsNuitOuvre, 0, hsNuitFerie, "", totalHsNuit, 0],
+      );
+
+      ventilations.forEach((ventilation, index) => {
+        totauxParJour[index] += ventilation.realiseJour + ventilation.realiseNuit;
+      });
+      totalHeuresReelles += totalJour + totalNuit;
+      totalHeuresReglementaires += normalJour + normalNuit;
+      totalHeuresSup += totalHsJour + totalHsNuit;
+      totalGeneral += totalHsJour + totalHsNuit;
+    });
+
+    lignesSemaine.push([
+      "TOTAL",
+      ...totauxParJour.map(arrondir),
+      arrondir(totalHeuresReelles),
+      arrondir(totalHeuresReglementaires),
+      arrondir(totalHeuresSup),
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      0,
+    ]);
+    lignesCumul.push(["TOTAL GENERAL", "", "", "", "", "", "", arrondir(totalGeneral), 0]);
+    lignesCumul.push([]);
+    lignesCumul.push([
+      "POINT DE VIGILANCE",
+      "Le détail jour/nuit reste séparé. Les heures portant le même taux peuvent être additionnées pour la synthèse financière, mais leur origine reste identifiable dans les lignes jour et nuit.",
+    ]);
+
+    // Le bilan bref correspond uniquement à la feuille « Cumul HS » du modèle
+    // client : aucune colonne de lundi à dimanche n'y est exportée.
+    return lignesCumul;
+  };
+
+  const preparerCloture = () => {
+    if (semaineCloturee || clotureEnAttente) return;
+    const bilanDetaille = construireBilanExcel();
+    const bilanBref = construireBilanBrefExcel();
+    setBilanExcel({
+      feuilleSemaine: bilanDetaille.feuilleSemaine,
+      feuilleCumul: bilanDetaille.feuilleCumul,
+      feuilleBrefSemaine: bilanBref,
+    });
+    setClotureEnAttente(true);
+  };
+
+  const genererBilanEtNettoyer = (format: "detaille" | "bref") => {
+    if (!bilanExcel) return;
+    if (format === "detaille") {
+      telechargerBilanExcel(`LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine);
+    } else {
+      telechargerBilanExcelBref(`LaFIPA-${libelleSemaine}-bilan-bref.xlsx`, bilanExcel.feuilleBrefSemaine, libelleSemaine);
+    }
+    reinitialiserSemaine(semaineMock.dateDebut, semaineMock.dateFin);
+    setClotureEnAttente(false);
+    setSemaineCloturee(true);
+    notifier(`Bilan de ${libelleSemaine} généré et semaine nettoyée.`);
   };
 
   // Adapter le ResultatSemaine au format attendu par PanneauDetail
@@ -296,7 +721,7 @@ export default function Home() {
             Tableau de bord
           </h1>
           <p className="mt-1 text-sm text-gray-600 font-medium">
-            Suivi des heures supplémentaires · {entrepriseMock} — date de référence : {libelleDateReference}
+            Suivi des heures supplémentaires · {selectedEntreprise} — date de référence : {libelleDateReference}
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -310,7 +735,8 @@ export default function Home() {
           </button>
           <button
             type="button"
-            onClick={() => setSemaineCloturee((cloturee) => !cloturee)}
+            onClick={preparerCloture}
+            disabled={semaineCloturee || clotureEnAttente}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1c6943] hover:bg-[#155435] shadow-sm transition-colors"
           >
             <CheckCircle2 className="w-4 h-4 text-white" />
@@ -318,6 +744,62 @@ export default function Home() {
           </button>
         </div>
       </div>
+
+      {clotureEnAttente && bilanExcel && (
+        <div className="fipa-card-enter flex flex-col gap-4 rounded-[24px] border border-amber-200 bg-amber-50 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3 text-amber-900">
+            <FileSpreadsheet className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+            <div>
+              <p className="text-sm font-semibold">Le bilan de {libelleSemaine} est prêt.</p>
+              <p className="mt-1 text-xs">Deux formats sont disponibles : le bilan détaillé et le bilan bref conforme au modèle du cabinet. Le premier téléchargement archive les fichiers puis réinitialise la semaine ; les agents, horaires habituels, paramètres et règles sont conservés.</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => genererBilanEtNettoyer("detaille")}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] bg-[#1c6943] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-0.5 hover:bg-[#155435] hover:shadow-md"
+          >
+            <Download className="h-4 w-4" />
+            Bilan détaillé
+          </button>
+          <button
+            type="button"
+            onClick={() => genererBilanEtNettoyer("bref")}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-[#1c6943] bg-white px-4 py-2.5 text-sm font-semibold text-[#1c6943] shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-50 hover:shadow-md"
+          >
+            <Download className="h-4 w-4" />
+            Bilan bref
+          </button>
+        </div>
+      )}
+
+      {semaineCloturee && bilanExcel && (
+        <div className="fipa-card-enter flex flex-col gap-4 rounded-[24px] border border-emerald-200 bg-emerald-50 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3 text-emerald-900">
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+            <div>
+              <p className="text-sm font-semibold">{libelleSemaine} clôturée et bilan généré.</p>
+              <p className="mt-1 text-xs">Les données hebdomadaires ont été nettoyées. Les deux formats restent téléchargeables ; les agents, horaires habituels, configurations de paie et règles sont conservés.</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => telechargerBilanExcel(`LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine)}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
+          >
+            <Download className="h-4 w-4" />
+            Bilan détaillé
+          </button>
+          <button
+            type="button"
+            onClick={() => telechargerBilanExcelBref(`LaFIPA-${libelleSemaine}-bilan-bref.xlsx`, bilanExcel.feuilleBrefSemaine, libelleSemaine)}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
+          >
+            <Download className="h-4 w-4" />
+            Bilan bref
+          </button>
+        </div>
+      )}
 
       {/* 2. Rangée de 4 cartes KPI */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -388,6 +870,7 @@ export default function Home() {
                   <th className="py-3 px-3 text-center">Réalisé</th>
                   <th className="py-3 px-3 text-center">Seuil</th>
                   <th className="py-3 px-4 text-center">HS</th>
+                  <th className="py-3 px-3 text-center">Détail</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
@@ -447,6 +930,21 @@ export default function Home() {
                           {resultat.heuresSupplementairesTotales}h
                         </span>
                       </td>
+                      <td className="py-3.5 px-3 text-center">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedAgentId(agent.id);
+                            setDetailModalAgentId(agent.id);
+                          }}
+                          className="inline-flex items-center justify-center rounded-full border border-[#264387]/20 bg-blue-50 p-2 text-[#264387] shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#264387] hover:text-white hover:shadow-md"
+                          title={`Voir le détail des heures supplémentaires de ${agent.nomComplet}`}
+                          aria-label={`Voir le détail de ${agent.nomComplet}`}
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
@@ -460,6 +958,20 @@ export default function Home() {
           {agentDetailForPanel && <PanneauDetail agent={agentDetailForPanel as any} />}
         </div>
       </div>
+      {detailModalAgentId && (() => {
+        const row = agentRowsFiltres.find((candidate) => candidate.agent.id === detailModalAgentId);
+        if (!row) return null;
+        return (
+          <ModalDetailHeuresAgent
+            agentName={row.agent.nomComplet}
+            resultat={row.resultat}
+            regles={regles}
+            joursFeries={joursFeries}
+            joursFeriesGouvernement={joursFeriesGouvernement}
+            onClose={() => setDetailModalAgentId(null)}
+          />
+        );
+      })()}
     </div>
   );
 }

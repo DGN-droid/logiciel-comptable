@@ -5,6 +5,7 @@ import { useDonnees } from "@/contexts/DonneesContext";
 import { Creneau } from "@/lib/plannings-data";
 import { semaineMock } from "@/lib/donnees-mock";
 import { JourSemaine, SemainePlanning, CreneauTravail } from "@/lib/calcul-hs/types";
+import { decouperCreneauJourNuit, timeToMinutes } from "@/lib/calcul-hs/decoupage-jour-nuit";
 import ModalEditCellule from "@/components/ModalEditCellule";
 import ModalImportPlanning from "@/components/ModalImportPlanning";
 import { Upload, Plus, ChevronDown, Info, CheckCircle2, CircleDashed, Clock3, UserX } from "lucide-react";
@@ -34,6 +35,35 @@ const statutClasses: Record<StatutSuiviJour, string> = {
   absent: "bg-red-50 text-red-700 border-red-200",
 };
 
+function calculerDureeCreneaux(creneaux: CreneauTravail[]): number {
+  const duree = creneaux.reduce((total, creneau) => {
+    const debut = timeToMinutes(creneau.heureDebut);
+    let fin = timeToMinutes(creneau.heureFin);
+    if (fin <= debut) fin += 24 * 60;
+    return total + (fin - debut) / 60;
+  }, 0);
+
+  return Number(duree.toFixed(2));
+}
+
+function calculerVentilationCreneaux(creneaux: CreneauTravail[]): { heuresJour: number; heuresNuit: number } {
+  const ventilation = creneaux.reduce(
+    (total, creneau) => {
+      const decoupage = decouperCreneauJourNuit(creneau.heureDebut, creneau.heureFin);
+      return {
+        heuresJour: total.heuresJour + decoupage.heuresJour,
+        heuresNuit: total.heuresNuit + decoupage.heuresNuit,
+      };
+    },
+    { heuresJour: 0, heuresNuit: 0 },
+  );
+
+  return {
+    heuresJour: Number(ventilation.heuresJour.toFixed(2)),
+    heuresNuit: Number(ventilation.heuresNuit.toFixed(2)),
+  };
+}
+
 interface PlanningAgentDisplay {
   id: string;
   nomComplet: string;
@@ -44,7 +74,7 @@ interface PlanningAgentDisplay {
 }
 
 export default function PlanningsPage() {
-  const { agents, plannings, modifierPlanningAgent, suivisJours, modifierSuiviJour } = useDonnees();
+  const { agentsEntreprise, plannings, modifierPlanningAgent, suivisJours, modifierSuiviJour, notifier, entrepriseSelectionnee } = useDonnees();
   const [selectedAgentFilter, setSelectedAgentFilter] = useState("Tous");
   const [selectedWeek, setSelectedWeek] = useState(semaineMock.libelle);
   
@@ -56,6 +86,12 @@ export default function PlanningsPage() {
     jourLabel: string;
     date: string;
     creneaux: Creneau[];
+    heuresRealisees?: number;
+    heuresRealiseesManuellement?: boolean;
+    heuresRealiseesJour?: number;
+    heuresRealiseesNuit?: number;
+    heuresRealiseesJourManuellement?: boolean;
+    heuresRealiseesNuitManuellement?: boolean;
     suivi: SuiviJour;
     joursCibles: JourSemaine[];
   } | null>(null);
@@ -63,7 +99,7 @@ export default function PlanningsPage() {
   const obtenirSuivi = (agentId: string, date: string) =>
     suivisJours[cleSuiviJour(agentId, date)] ?? suiviJourParDefaut(agentId, date);
 
-  const planningList: PlanningAgentDisplay[] = agents.map((a) => ({
+  const planningList: PlanningAgentDisplay[] = agentsEntreprise.map((a) => ({
     id: a.id,
     nomComplet: a.nomComplet,
     poste: a.poste,
@@ -94,8 +130,15 @@ export default function PlanningsPage() {
 
   const handleSaveCellule = (
     nouveauxCreneaux: Creneau[],
-    suivi: { statut: StatutSuiviJour; note: string },
+    suivi: { statut: StatutSuiviJour; statutNuit?: StatutSuiviJour; note: string },
+    heuresRealisees: number | null,
+    heuresRealiseesManuellement: boolean,
+    heuresRealiseesJour: number | null,
+    heuresRealiseesNuit: number | null,
+    heuresRealiseesJourManuellement: boolean,
+    heuresRealiseesNuitManuellement: boolean,
     appliquerTousLesJours: boolean,
+    appliquerStatutTousLesJours: boolean,
   ) => {
     if (!editCellData) return;
     const creneauxTravail: CreneauTravail[] = nouveauxCreneaux.map((c) => ({
@@ -104,21 +147,64 @@ export default function PlanningsPage() {
     }));
 
     const agentPlanning = planningList.find((agent) => agent.id === editCellData.agentId);
-    const joursAEnregistrer = appliquerTousLesJours ? editCellData.joursCibles : [editCellData.jourKey];
+    const joursAEnregistrer = appliquerTousLesJours || appliquerStatutTousLesJours
+      ? editCellData.joursCibles
+      : [editCellData.jourKey];
 
     joursAEnregistrer.forEach((jour) => {
-      const suiviJour = jour === editCellData.jourKey
-        ? suivi
-        : { statut: "a_renseigner" as StatutSuiviJour, note: "" };
       const date = agentPlanning?.jours[jour].date ?? editCellData.date;
+      const creneauxDuJour = agentPlanning?.jours[jour].creneaux ?? [];
+      const doitModifierStatut = jour === editCellData.jourKey || appliquerStatutTousLesJours;
+      const doitModifierHoraire = jour === editCellData.jourKey || appliquerTousLesJours;
+      const suiviJour = doitModifierStatut ? suivi : obtenirSuivi(editCellData.agentId, date);
+      const doitEffacerJourAbsent = doitModifierStatut && suiviJour.statut === "absent";
+      const creneauxDuJourAEnregistrer = doitEffacerJourAbsent
+        ? []
+        : (doitModifierHoraire ? creneauxTravail : creneauxDuJour);
+      const comporteNuit = calculerVentilationCreneaux(creneauxDuJourAEnregistrer).heuresNuit > 0;
 
-      modifierPlanningAgent(
-        editCellData.agentId,
-        jour,
-        suiviJour.statut === "absent" ? [] : creneauxTravail,
-      );
-      modifierSuiviJour(editCellData.agentId, date, suiviJour.statut, suiviJour.note);
+      // Une propagation de statut ne doit pas écraser les horaires des autres jours.
+      // En revanche, un jour marqué absent est bien remis à zéro.
+      if (doitModifierHoraire || doitEffacerJourAbsent) {
+        modifierPlanningAgent(
+          editCellData.agentId,
+          jour,
+          creneauxDuJourAEnregistrer,
+          doitEffacerJourAbsent ? 0 : heuresRealisees,
+          doitEffacerJourAbsent ? false : heuresRealiseesManuellement,
+          doitEffacerJourAbsent ? 0 : heuresRealiseesJour,
+          doitEffacerJourAbsent ? 0 : heuresRealiseesNuit,
+          doitEffacerJourAbsent ? false : heuresRealiseesJourManuellement,
+          doitEffacerJourAbsent ? false : heuresRealiseesNuitManuellement,
+        );
+      }
+
+      if (doitModifierStatut) {
+        modifierSuiviJour(
+          editCellData.agentId,
+          date,
+          suiviJour.statut,
+          suiviJour.note,
+          comporteNuit ? (suiviJour.statutNuit ?? "a_renseigner") : undefined,
+        );
+      }
     });
+
+    if (appliquerTousLesJours && creneauxTravail.length > 0) {
+      notifier(`Nouveau créneau créé et appliqué aux ${joursAEnregistrer.length} jours.`);
+    } else if (creneauxTravail.length > 0 && editCellData.creneaux.length === 0) {
+      notifier("Nouveau créneau créé.");
+    } else if (creneauxTravail.length > 0) {
+      notifier("Créneau mis à jour.");
+    } else if (editCellData.creneaux.length > 0) {
+      notifier("Créneau supprimé.");
+    }
+
+    if (appliquerStatutTousLesJours) {
+      notifier(`Statut « ${statutLibelles[suivi.statut]} » appliqué aux ${joursAEnregistrer.length} jours.`);
+    } else {
+      notifier(`Statut « ${statutLibelles[suivi.statut]} » mis à jour.`);
+    }
     setEditCellData(null);
   };
 
@@ -139,7 +225,7 @@ export default function PlanningsPage() {
             Plannings
           </h1>
           <p className="mt-1 text-sm text-gray-600 font-medium">
-            Entreprise : Pharmacie Centrale — Saisie et validation des heures réellement travaillées
+            Entreprise : {entrepriseSelectionnee?.nom ?? "Aucune entreprise"} — Saisie et validation des heures réellement travaillées
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -168,6 +254,12 @@ export default function PlanningsPage() {
                 jourLabel: "Lundi",
                 date: premier.jours.lun.date,
                 creneaux: creneauxModal,
+                heuresRealisees: premier.jours.lun.heuresRealisees,
+                heuresRealiseesManuellement: premier.jours.lun.heuresRealiseesManuellement,
+                heuresRealiseesJour: premier.jours.lun.heuresRealiseesJour,
+                heuresRealiseesNuit: premier.jours.lun.heuresRealiseesNuit,
+                heuresRealiseesJourManuellement: premier.jours.lun.heuresRealiseesJourManuellement,
+                heuresRealiseesNuitManuellement: premier.jours.lun.heuresRealiseesNuitManuellement,
                 suivi: obtenirSuivi(premier.id, premier.jours.lun.date),
                 joursCibles: joursCiblesPourAgent(premier),
               });
@@ -297,6 +389,19 @@ export default function PlanningsPage() {
                     {joursCles.map((j) => {
                       const jour = agent.jours[j.key];
                       const creneauxJour = jour.creneaux;
+                      const creneauxEffectifs = creneauxJour;
+                      const ventilationAutomatique = calculerVentilationCreneaux(creneauxJour);
+                      const comporteUnCreneauDeNuit = ventilationAutomatique.heuresNuit > 0;
+                      const heuresJourAffichees = creneauxJour.length > 0
+                        ? jour.heuresRealiseesJour ?? ventilationAutomatique.heuresJour
+                        : jour.heuresRealiseesJour;
+                      const heuresNuitAffichees = creneauxJour.length > 0
+                        ? jour.heuresRealiseesNuit ?? ventilationAutomatique.heuresNuit
+                        : jour.heuresRealiseesNuit;
+                      const heuresRealiseesAffichees = creneauxJour.length > 0
+                        ? jour.heuresRealisees ?? calculerDureeCreneaux(creneauxJour)
+                        : jour.heuresRealisees;
+                      const creneauxHabituels = jour.creneauxHabituels ?? [];
                       const suivi = obtenirSuivi(agent.id, jour.date);
                       const isEmpty = creneauxJour.length === 0;
                       const creneauxModal: Creneau[] = creneauxJour.map((c, i) => ({
@@ -317,6 +422,12 @@ export default function PlanningsPage() {
                               jourLabel: j.label,
                               date: jour.date,
                               creneaux: creneauxModal,
+                              heuresRealisees: jour.heuresRealisees,
+                              heuresRealiseesManuellement: jour.heuresRealiseesManuellement,
+                              heuresRealiseesJour: jour.heuresRealiseesJour,
+                              heuresRealiseesNuit: jour.heuresRealiseesNuit,
+                              heuresRealiseesJourManuellement: jour.heuresRealiseesJourManuellement,
+                              heuresRealiseesNuitManuellement: jour.heuresRealiseesNuitManuellement,
                               suivi,
                               joursCibles: joursCiblesPourAgent(agent),
                             })
@@ -324,7 +435,18 @@ export default function PlanningsPage() {
                           className="py-4 px-3 text-center cursor-pointer hover:bg-blue-50/60 transition-colors group"
                         >
                           {isEmpty ? (
-                            <span className="text-gray-300 font-bold">—</span>
+                            creneauxHabituels.length > 0 ? (
+                              <div className="flex flex-col items-center gap-1">
+                                <span className="text-[10px] font-semibold uppercase tracking-wide text-[#264387]/70">Habituel</span>
+                                {creneauxHabituels.map((creneau, index) => (
+                                  <span key={index} className="rounded-md border border-blue-100 bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#264387]">
+                                    {creneau.heureDebut}–{creneau.heureFin}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : (
+                              <span className="text-gray-300 font-bold">—</span>
+                            )
                           ) : (
                             <div className="flex flex-col items-center justify-center space-y-0.5">
                               {creneauxJour.map((c: CreneauTravail, idx: number) => (
@@ -338,8 +460,35 @@ export default function PlanningsPage() {
                                   >
                                     {c.heureDebut}–{c.heureFin}
                                   </span>
+                                  <div className="mt-1 flex flex-wrap justify-center gap-1">
+                                    {creneauxEffectifs[idx] && decouperCreneauJourNuit(creneauxEffectifs[idx].heureDebut, creneauxEffectifs[idx].heureFin).heuresJour > 0 && (
+                                      <span className="rounded-full bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-700">
+                                        Prévu jour · {decouperCreneauJourNuit(creneauxEffectifs[idx].heureDebut, creneauxEffectifs[idx].heureFin).heuresJour} h
+                                      </span>
+                                    )}
+                                    {creneauxEffectifs[idx] && decouperCreneauJourNuit(creneauxEffectifs[idx].heureDebut, creneauxEffectifs[idx].heureFin).heuresNuit > 0 && (
+                                      <span className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700">
+                                        Prévu nuit · {decouperCreneauJourNuit(creneauxEffectifs[idx].heureDebut, creneauxEffectifs[idx].heureFin).heuresNuit} h
+                                      </span>
+                                    )}
+                                  </div>
                                 </div>
                               ))}
+                            </div>
+                          )}
+                          {heuresRealiseesAffichees !== undefined && (
+                            <div className="mt-1 flex flex-wrap justify-center gap-1">
+                              <span className="inline-block rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9px] font-bold text-amber-800">
+                                Réel jour · {heuresJourAffichees ?? 0} h
+                              </span>
+                              {comporteUnCreneauDeNuit && (
+                              <span className="inline-block rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[9px] font-bold text-indigo-800">
+                                Réel nuit · {heuresNuitAffichees ?? 0} h
+                              </span>
+                              )}
+                              <span className="inline-block rounded-full border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[9px] font-bold text-gray-700">
+                                Total · {heuresRealiseesAffichees} h
+                              </span>
                             </div>
                           )}
                           <span className={`inline-block rounded-full border px-1.5 py-0.5 text-[9px] font-bold ${statutClasses[suivi.statut]}`}>
@@ -364,6 +513,10 @@ export default function PlanningsPage() {
           agentNom={editCellData.agentNom}
           jourNom={editCellData.jourLabel}
           creneauxInitiaux={editCellData.creneaux}
+          heuresRealiseesJourInitiales={editCellData.heuresRealiseesJour}
+          heuresRealiseesNuitInitiales={editCellData.heuresRealiseesNuit}
+          heuresRealiseesJourManuellementInitiales={editCellData.heuresRealiseesJourManuellement}
+          heuresRealiseesNuitManuellementInitiales={editCellData.heuresRealiseesNuitManuellement}
           suiviInitial={editCellData.suivi}
           joursCiblesNombre={editCellData.joursCibles.length}
           onSave={handleSaveCellule}

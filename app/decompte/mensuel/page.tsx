@@ -16,21 +16,21 @@ function formatHeures(value: number) {
 }
 
 export default function DecompteMensuelPage() {
-  const { agents, plannings, joursFeries, regles } = useDonnees();
+  const { agentsEntreprise, plannings, joursFeries, joursFeriesGouvernement, regles, entrepriseSelectionnee } = useDonnees();
 
   const lignes = useMemo(
     () =>
-      agents
+      agentsEntreprise
         .filter((agent) => agent.statut === "Actif")
         .map((agent) => {
-          const resultatSemaine = calculerHeuresSupSemaine(agent, plannings[agent.id], joursFeries, regles);
+          const resultatSemaine = calculerHeuresSupSemaine(agent, plannings[agent.id], joursFeries, regles, joursFeriesGouvernement);
           return {
             agent,
             resultatSemaine,
             paie: calculerPaieAgent(agent, resultatSemaine),
           };
         }),
-    [agents, plannings, joursFeries, regles]
+    [agentsEntreprise, plannings, joursFeries, joursFeriesGouvernement, regles]
   );
 
   const totalRealise = lignes.reduce((total, ligne) => total + ligne.resultatSemaine.heuresRealiseesTotales, 0);
@@ -45,7 +45,7 @@ export default function DecompteMensuelPage() {
             <BarChart3 className="w-6 h-6" />
             <h1 className="text-2xl font-bold tracking-tight">Décompte mensuel</h1>
           </div>
-          <p className="mt-1 text-sm text-gray-600 font-medium">Synthèse de la période · août 2026</p>
+          <p className="mt-1 text-sm text-gray-600 font-medium">{entrepriseSelectionnee?.nom ?? "Aucune entreprise"} · Synthèse de la période · août 2026</p>
         </div>
         <Link
           href="/decompte/hebdo"

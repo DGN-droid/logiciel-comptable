@@ -19,6 +19,18 @@ export interface CreneauTravail {
 export interface JourPlanning {
   date: string;       // "YYYY-MM-DD"
   creneaux: CreneauTravail[];
+  /** Ajustement facultatif lorsque l'agent n'a pas effectué toute la durée des créneaux. */
+  heuresRealisees?: number;
+  /** Indique que le total réalisé a été forcé par le comptable. */
+  heuresRealiseesManuellement?: boolean;
+  /** Ventilation du temps reellement effectue entre jour et nuit. */
+  heuresRealiseesJour?: number;
+  heuresRealiseesNuit?: number;
+  /** Indique quelle partie de la ventilation a ete forcee par le comptable. */
+  heuresRealiseesJourManuellement?: boolean;
+  heuresRealiseesNuitManuellement?: boolean;
+  /** Horaire habituel conservé après la clôture d'une semaine. */
+  creneauxHabituels?: CreneauTravail[];
 }
 
 export type SemainePlanning = {
@@ -55,14 +67,22 @@ export interface ResultatSemaine {
   agentId: string;
   heuresRealiseesTotales: number;
   seuilReglementaire: number;
+  seuilEffectif: number;
+  heuresFerieAutomatiques: number;
   heuresSupplementairesTotales: number;
   repartitionHeuresRealisees: RepartitionHeures;
   repartitionHeuresSupplementaires: RepartitionHeures;
   detailsParTaux: DetailHeuresSupParTaux[];
   cumulParJour: {
     date: string;
+    creneaux: CreneauTravail[];
     heuresJour: number;
+    heuresNormales: number;
+    heuresSupplementaires: number;
     heuresCumulees: number;
     depassementSeuil: number;
+    repartitionHeuresSupplementaires: RepartitionHeures;
+    heuresSupJourOuvreTranche1: number;
+    heuresSupJourOuvreTranche2: number;
   }[];
 }

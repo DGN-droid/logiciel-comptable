@@ -112,6 +112,33 @@ tbody > tr:hover {
   box-shadow: inset 3px 0 0 #9bb7d8;
 }
 
+/* Grille commune : les colonnes et les lignes restent lisibles dans chaque tableau. */
+table {
+  border: 1px solid #e5e7eb;
+  border-radius: 16px;
+  overflow: hidden;
+}
+
+table th,
+table td {
+  border-right: 1px solid #e5e7eb;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+table th:last-child,
+table td:last-child {
+  border-right: 0;
+}
+
+table tbody tr:last-child th,
+table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+table thead th {
+  border-bottom: 2px solid #d1d5db;
+}
+
 article {
   transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
 }
@@ -387,6 +414,19 @@ html.dark .fipa-list-row:hover > td {
 
 html.dark .fipa-list-row:hover > td:first-child {
   box-shadow: inset 3px 0 0 #7896b8;
+}
+
+html.dark table {
+  border-color: #344255;
+}
+
+html.dark table th,
+html.dark table td {
+  border-color: #344255;
+}
+
+html.dark table thead th {
+  border-bottom-color: #4b5d73;
 }
 
 html.dark article:hover {

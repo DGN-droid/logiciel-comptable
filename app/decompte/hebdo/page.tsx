@@ -13,18 +13,18 @@ function formatHeures(value: number) {
 }
 
 export default function DecompteHebdomadairePage() {
-  const { agents, plannings, joursFeries, regles } = useDonnees();
+  const { agentsEntreprise, plannings, joursFeries, joursFeriesGouvernement, regles, entrepriseSelectionnee } = useDonnees();
   const [selectedAgentId, setSelectedAgentId] = useState("");
 
   const lignes = useMemo(
     () =>
-      agents
+      agentsEntreprise
         .filter((agent) => agent.statut === "Actif")
         .map((agent) => ({
           agent,
-          resultat: calculerHeuresSupSemaine(agent, plannings[agent.id], joursFeries, regles),
+          resultat: calculerHeuresSupSemaine(agent, plannings[agent.id], joursFeries, regles, joursFeriesGouvernement),
         })),
-    [agents, plannings, joursFeries, regles]
+    [agentsEntreprise, plannings, joursFeries, joursFeriesGouvernement, regles]
   );
 
   const selectedId = lignes.some((ligne) => ligne.agent.id === selectedAgentId)
@@ -45,7 +45,7 @@ export default function DecompteHebdomadairePage() {
             <h1 className="text-2xl font-bold tracking-tight">Décompte hebdomadaire</h1>
           </div>
           <p className="mt-1 text-sm text-gray-600 font-medium">
-            Semaine S30 · du lundi 27 juillet au dimanche 2 août 2026
+            {entrepriseSelectionnee?.nom ?? "Aucune entreprise"} · Semaine S30 · du lundi 27 juillet au dimanche 2 août 2026
           </p>
         </div>
         <Link

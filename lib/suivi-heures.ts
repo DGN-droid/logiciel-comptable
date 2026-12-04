@@ -4,6 +4,7 @@ export interface SuiviJour {
   agentId: string;
   date: string;
   statut: StatutSuiviJour;
+  statutNuit?: StatutSuiviJour;
   note: string;
   modifieLe: string;
 }
@@ -17,6 +18,7 @@ export function suiviJourParDefaut(agentId: string, date: string): SuiviJour {
     agentId,
     date,
     statut: "a_renseigner",
+    statutNuit: "a_renseigner",
     note: "",
     modifieLe: "",
   };

@@ -38,6 +38,65 @@ test("Agent 40h sans heures sup (8h/jour du lundi au vendredi)", () => {
   assert.strictEqual(resultat.detailsParTaux.length, 0);
 });
 
+test("Heures réalisées partielles : le calcul retient le total réellement effectué", () => {
+  const agent: AgentPourCalcul = {
+    id: "heures-partielles",
+    nomComplet: "Agent Temps Partiel",
+    regime: "Standard",
+    dureeReferenceSemaine: 40,
+  };
+
+  const planning: SemainePlanning = {
+    lun: { date: "2026-07-27", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }], heuresRealisees: 4 },
+    mar: { date: "2026-07-28", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mer: { date: "2026-07-29", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    jeu: { date: "2026-07-30", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    ven: { date: "2026-07-31", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    sam: { date: "2026-08-01", creneaux: [] },
+    dim: { date: "2026-08-02", creneaux: [] },
+  };
+
+  const resultat = calculerHeuresSupSemaine(agent, planning, []);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 36);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 0);
+  assert.strictEqual(resultat.cumulParJour[0].heuresJour, 4);
+  assert.deepStrictEqual(resultat.cumulParJour[0].creneaux, [{ heureDebut: "08:00", heureFin: "12:00" }]);
+});
+
+test("Heures réalisées séparées : la ventilation jour/nuit est conservée", () => {
+  const agent: AgentPourCalcul = {
+    id: "ventilation-reelle",
+    nomComplet: "Agent Jour Nuit",
+    regime: "Standard",
+    dureeReferenceSemaine: 40,
+  };
+
+  const planning: SemainePlanning = {
+    lun: {
+      date: "2026-07-27",
+      creneaux: [{ heureDebut: "16:00", heureFin: "00:00" }],
+      heuresRealisees: 2,
+      heuresRealiseesJour: 1,
+      heuresRealiseesNuit: 1,
+    },
+    mar: { date: "2026-07-28", creneaux: [] },
+    mer: { date: "2026-07-29", creneaux: [] },
+    jeu: { date: "2026-07-30", creneaux: [] },
+    ven: { date: "2026-07-31", creneaux: [] },
+    sam: { date: "2026-08-01", creneaux: [] },
+    dim: { date: "2026-08-02", creneaux: [] },
+  };
+
+  const resultat = calculerHeuresSupSemaine(agent, planning, []);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 2);
+  assert.strictEqual(resultat.repartitionHeuresRealisees.jourOuvre, 1);
+  assert.strictEqual(resultat.repartitionHeuresRealisees.nuitOuvre, 1);
+  assert.deepStrictEqual(resultat.cumulParJour[0].creneaux, [
+    { heureDebut: "16:00", heureFin: "17:00" },
+    { heureDebut: "21:00", heureFin: "22:00" },
+  ]);
+});
+
 // Test 3 : Agent à 46h avec heures sup de jour ouvré (< 8h, donc majoration 12%)
 test("Agent 46h avec heures sup jour ouvré (< 8h)", () => {
   const agent: AgentPourCalcul = {
@@ -84,12 +143,135 @@ test("Prise en compte d'un jour férié (majoration dimanche/férié)", () => {
     dim: { date: "2026-08-02", creneaux: [] },
   };
 
-  const resultat = calculerHeuresSupSemaine(agent, planning, ["2026-08-01"]);
+  const resultat = calculerHeuresSupSemaine(agent, planning, ["2026-08-01"], undefined, ["2026-08-01"]);
   assert.strictEqual(resultat.heuresRealiseesTotales, 46);
-  assert.strictEqual(resultat.heuresSupplementairesTotales, 6);
+  assert.strictEqual(resultat.seuilReglementaire, 40);
+  assert.strictEqual(resultat.seuilEffectif, 34);
+  assert.strictEqual(resultat.heuresFerieAutomatiques, 6);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 12);
   const detailFerie = resultat.detailsParTaux.find((d) => d.taux === 50 && d.categorie === "jourFerie");
   assert.ok(detailFerie);
   assert.strictEqual(detailFerie?.nombreHeures, 6);
+  const detailJourOuvre = resultat.detailsParTaux.find((d) => d.taux === 12 && d.categorie === "jourOuvre");
+  assert.ok(detailJourOuvre);
+  assert.strictEqual(detailJourOuvre?.nombreHeures, 6);
+  const samedi = resultat.cumulParJour.find((jour) => jour.date === "2026-08-01");
+  assert.strictEqual(samedi?.depassementSeuil, 6);
+});
+
+test("Férié travaillé 8h, semaine du 5 octobre 2026", () => {
+  const agent: AgentPourCalcul = {
+    id: "ferie-octobre",
+    nomComplet: "Agent Férié Octobre",
+    regime: "Standard",
+    dureeReferenceSemaine: 40,
+  };
+
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [{ heureDebut: "08:00", heureFin: "18:00" }] },
+    mar: { date: "2026-10-06", creneaux: [{ heureDebut: "08:00", heureFin: "18:00" }] },
+    mer: { date: "2026-10-07", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    jeu: { date: "2026-10-08", creneaux: [{ heureDebut: "08:00", heureFin: "18:00" }] },
+    ven: { date: "2026-10-09", creneaux: [{ heureDebut: "08:00", heureFin: "18:00" }] },
+    sam: { date: "2026-10-10", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    dim: { date: "2026-10-11", creneaux: [] },
+  };
+
+  const resultat = calculerHeuresSupSemaine(agent, planning, ["2026-10-07"], undefined, ["2026-10-07"]);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 56);
+  assert.strictEqual(resultat.seuilEffectif, 32);
+  assert.strictEqual(resultat.heuresFerieAutomatiques, 8);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 24);
+  assert.deepStrictEqual(
+    resultat.detailsParTaux.map((detail) => ({ categorie: detail.categorie, taux: detail.taux, heures: detail.nombreHeures })),
+    [
+      { categorie: "jourOuvre", taux: 12, heures: 8 },
+      { categorie: "jourOuvre", taux: 35, heures: 8 },
+      { categorie: "jourFerie", taux: 50, heures: 8 },
+    ],
+  );
+});
+
+test("Férié travaillé avec nuit", () => {
+  const agent: AgentPourCalcul = {
+    id: "ferie-nuit",
+    nomComplet: "Agent Férié Nuit",
+    regime: "Standard",
+    dureeReferenceSemaine: 40,
+  };
+
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [] },
+    mar: { date: "2026-10-06", creneaux: [] },
+    mer: { date: "2026-10-07", creneaux: [] },
+    jeu: { date: "2026-10-08", creneaux: [{ heureDebut: "16:00", heureFin: "00:00" }] },
+    ven: { date: "2026-10-09", creneaux: [] },
+    sam: { date: "2026-10-10", creneaux: [] },
+    dim: { date: "2026-10-11", creneaux: [] },
+  };
+
+  const resultat = calculerHeuresSupSemaine(agent, planning, ["2026-10-08"], undefined, ["2026-10-08"]);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 8);
+  assert.strictEqual(resultat.heuresFerieAutomatiques, 8);
+  assert.deepStrictEqual(
+    resultat.detailsParTaux.map((detail) => ({ categorie: detail.categorie, taux: detail.taux, heures: detail.nombreHeures })),
+    [
+      { categorie: "jourFerie", taux: 50, heures: 5 },
+      { categorie: "nuitFerie", taux: 100, heures: 3 },
+    ],
+  );
+});
+
+test("Un jour férié non travaillé ne change pas le résultat", () => {
+  const agent: AgentPourCalcul = {
+    id: "ferie-non-travaille",
+    nomComplet: "Agent Férié Non Travaillé",
+    regime: "Standard",
+    dureeReferenceSemaine: 40,
+  };
+
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mar: { date: "2026-10-06", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mer: { date: "2026-10-07", creneaux: [] },
+    jeu: { date: "2026-10-08", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    ven: { date: "2026-10-09", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    sam: { date: "2026-10-10", creneaux: [] },
+    dim: { date: "2026-10-11", creneaux: [] },
+  };
+
+  const resultatSansFerie = calculerHeuresSupSemaine(agent, planning, []);
+  const resultatAvecFerieNonTravaille = calculerHeuresSupSemaine(agent, planning, ["2026-10-07"]);
+  assert.deepStrictEqual(resultatAvecFerieNonTravaille, resultatSansFerie);
+});
+
+test("Un jour férié de base conserve la règle habituelle", () => {
+  const agent: AgentPourCalcul = {
+    id: "ferie-base",
+    nomComplet: "Agent Férié de base",
+    regime: "Standard",
+    dureeReferenceSemaine: 40,
+  };
+
+  const planning: SemainePlanning = {
+    lun: { date: "2026-07-27", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mar: { date: "2026-07-28", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mer: { date: "2026-07-29", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    jeu: { date: "2026-07-30", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    ven: { date: "2026-07-31", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    sam: { date: "2026-08-01", creneaux: [{ heureDebut: "08:00", heureFin: "14:00" }] },
+    dim: { date: "2026-08-02", creneaux: [] },
+  };
+
+  const resultat = calculerHeuresSupSemaine(agent, planning, ["2026-08-01"]);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 46);
+  assert.strictEqual(resultat.seuilEffectif, 40);
+  assert.strictEqual(resultat.heuresFerieAutomatiques, 0);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 6);
+  assert.deepStrictEqual(
+    resultat.detailsParTaux.map((detail) => ({ categorie: detail.categorie, taux: detail.taux, heures: detail.nombreHeures })),
+    [{ categorie: "jourFerie", taux: 50, heures: 6 }],
+  );
 });
 
 // Test 5 : Seuil hebdomadaire (40h) franchi PENDANT un créneau chevauchant la limite jour/nuit (21:00)
