@@ -42,6 +42,20 @@ export function messageErreurAuth(error: unknown, context: AuthContext) {
     return "Cette adresse e-mail n’est pas valide.";
   }
 
+  if (
+    text.includes("invalid origin") ||
+    text.includes("origin is not allowed") ||
+    text.includes("trusted domain") ||
+    text.includes("redirect uri") ||
+    text.includes("redirect url")
+  ) {
+    return "Ce domaine n’est pas autorisé par Neon Auth. Ajoutez l’URL Vercel dans les domaines autorisés de Neon.";
+  }
+
+  if (text.includes("missing required config") || text.includes("cookie secret")) {
+    return "La configuration d’authentification est incomplète sur le serveur. Vérifiez les variables Vercel.";
+  }
+
   if (text.includes("invalid password") || text.includes("password is too short")) {
     return "Le mot de passe ne respecte pas les critères de sécurité requis.";
   }
