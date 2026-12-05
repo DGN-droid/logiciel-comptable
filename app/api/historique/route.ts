@@ -103,6 +103,7 @@ export async function GET() {
       totalEntries,
       documentCount,
       role: identity.access.role,
+      canDeleteHistory: identity.access.role === "admin" || identity.access.canDeleteHistory,
     });
   } catch (error) {
     console.error("Lecture de l'historique impossible", error);
@@ -166,6 +167,10 @@ export async function DELETE(request: Request) {
 
     await ensureHistoryTable();
     const sql = getSql();
+    if (identity.access.role !== "admin" && !identity.access.canDeleteHistory) {
+      return NextResponse.json({ error: "La suppression de l'historique n'est pas autorisée pour ce compte." }, { status: 403 });
+    }
+
     if (identity.access.role === "admin") {
       await sql`DELETE FROM app.export_history WHERE id = ${id}`;
     } else {

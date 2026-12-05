@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Archive, Database, Download, FileSpreadsheet, RefreshCw, Trash2 } from "lucide-react";
+import { Archive, Database, FileSpreadsheet, RefreshCw, Trash2 } from "lucide-react";
 
 interface HistoryEntry {
   id: string;
@@ -16,6 +16,7 @@ interface HistoryEntry {
 interface HistoryResponse {
   entries: HistoryEntry[];
   role: "admin" | "user";
+  canDeleteHistory: boolean;
   storage: {
     databaseBytes: number;
     historyBytes: number;
@@ -61,7 +62,8 @@ export default function HistoriquePage() {
   };
 
   useEffect(() => {
-    void loadHistory();
+    const timer = window.setTimeout(() => void loadHistory(), 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   const storageWarning = useMemo(() => (data?.storage.percent ?? 0) >= 50, [data]);
@@ -156,7 +158,7 @@ export default function HistoriquePage() {
                   {data.role === "admin" && <td className="px-4 py-4 text-gray-600">{entry.userName ?? "Utilisateur"}</td>}
                   <td className="px-4 py-4 text-gray-600">{new Date(entry.createdAt).toLocaleString("fr-FR")}</td>
                   <td className="px-4 py-4 text-gray-600">{formatBytes(entry.fileSizeBytes)}</td>
-                  <td className="px-6 py-4 text-right"><button type="button" onClick={() => void removeEntry(entry.id)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" title="Supprimer de l’historique"><Trash2 className="h-4 w-4" />Supprimer</button></td>
+                  <td className="px-6 py-4 text-right">{data.canDeleteHistory ? <button type="button" onClick={() => void removeEntry(entry.id)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" title="Supprimer de l’historique"><Trash2 className="h-4 w-4" />Supprimer</button> : <span className="text-xs text-gray-400">Lecture seule</span>}</td>
                 </tr>
               ))}
             </tbody>
