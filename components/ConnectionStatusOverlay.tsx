@@ -7,7 +7,7 @@ import { useDonnees } from "@/contexts/DonneesContext";
 /**
  * Informe l'utilisateur de l'état réseau sans bloquer la navigation.
  * Les écritures nécessitant le serveur restent volontairement décrites comme
- * "en attente" : ce composant ne simule pas une synchronisation vers Neon.
+ * "en attente" : ce composant ne simule pas une synchronisation vers la base de données.
  */
 export default function ConnectionStatusOverlay() {
   const { notifier } = useDonnees();
@@ -122,7 +122,7 @@ export default function ConnectionStatusOverlay() {
                 <Database className="h-5 w-5 text-[#1c6943] dark:text-emerald-300" />
                 <p className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">En attente de connexion</p>
                 <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300">
-                  Enregistrement dans Neon, historique, permissions et fichiers seront traités au retour du réseau.
+                  Enregistrement dans la base de données, historique, permissions et fichiers seront traités au retour du réseau.
                 </p>
               </div>
             </div>

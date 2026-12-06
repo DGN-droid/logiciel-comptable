@@ -79,7 +79,8 @@ export default function HistoriquePage() {
       if (!response.ok) throw new Error(payload.error || "Historique indisponible.");
       setData(payload as HistoryResponse);
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Historique indisponible.");
+      const isNetworkError = loadError instanceof TypeError && /fetch|network/i.test(loadError.message);
+      setError(isNetworkError ? "Cet espace nécessite le rétablissement de la connexion internet." : loadError instanceof Error ? loadError.message : "Historique indisponible.");
     } finally {
       setIsLoading(false);
     }
@@ -126,7 +127,8 @@ export default function HistoriquePage() {
       if (!payload.apercu) throw new Error("Cet export a été enregistré avant l’activation de la consultation en ligne.");
       setPreview(payload as PreviewResponse);
     } catch (previewError) {
-      setError(previewError instanceof Error ? previewError.message : "Aperçu indisponible.");
+      const isNetworkError = previewError instanceof TypeError && /fetch|network/i.test(previewError.message);
+      setError(isNetworkError ? "Cet espace nécessite le rétablissement de la connexion internet." : previewError instanceof Error ? previewError.message : "Aperçu indisponible.");
     }
   };
 

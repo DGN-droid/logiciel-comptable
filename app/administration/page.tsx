@@ -82,7 +82,8 @@ export default function AdministrationPage() {
         storage: historyPayload.storage ?? { availableBytes: 0, availablePercent: 0, databaseBytes: 0, historyBytes: 0, limitBytes: 0, percent: 0 },
       });
     } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "Impossible de charger le tableau de bord.");
+      const isNetworkError = loadError instanceof TypeError && /fetch|network/i.test(loadError.message);
+      setError(isNetworkError ? "Cet espace nécessite le rétablissement de la connexion internet." : loadError instanceof Error ? loadError.message : "Impossible de charger le tableau de bord.");
     } finally {
       setIsLoading(false);
     }
@@ -218,7 +219,7 @@ export default function AdministrationPage() {
           </div>
           <div className="rounded-2xl border border-blue-100 bg-blue-50/70 p-4 text-sm text-[#264387]">
             <p className="font-bold">À propos de ce suivi</p>
-            <p className="mt-2 text-xs leading-5">La jauge mesure l’espace occupé par la base Neon. Les fichiers déjà téléchargés sur un ordinateur ne sont pas comptabilisés et ne peuvent pas être supprimés à distance.</p>
+            <p className="mt-2 text-xs leading-5">La jauge mesure l’espace occupé par la base de données. Les fichiers déjà téléchargés sur un ordinateur ne sont pas comptabilisés et ne peuvent pas être supprimés à distance.</p>
           </div>
         </div>
       </section>

@@ -49,7 +49,7 @@ export function messageErreurAuth(error: unknown, context: AuthContext) {
     text.includes("redirect uri") ||
     text.includes("redirect url")
   ) {
-    return "Ce domaine n’est pas autorisé par Neon Auth. Ajoutez l’URL Vercel dans les domaines autorisés de Neon.";
+    return "Ce domaine n’est pas autorisé par le service d’authentification. Vérifiez que l’adresse du site est autorisée dans les paramètres.";
   }
 
   if (text.includes("missing required config") || text.includes("cookie secret")) {
