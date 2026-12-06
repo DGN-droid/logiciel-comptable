@@ -28,7 +28,7 @@ export default async function proxy(request: NextRequest) {
     }
 
     const isApiRoute = pathname.startsWith("/api/");
-    const isAdminPage = pathname === "/administration" || pathname === "/regles-majoration";
+    const isAdminPage = pathname === "/administration" || pathname === "/historique" || pathname === "/regles-majoration";
     if (access.role === "admin" && !isApiRoute && !isAdminPage) {
       return NextResponse.redirect(new URL("/administration", request.url));
     }
