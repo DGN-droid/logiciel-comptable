@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Ban, Clock3, FileArchive, FileText, HardDrive, Power, RefreshCw, ShieldCheck, UserCog, UserX, Users } from "lucide-react";
+import { Ban, Clock3, FileArchive, FileText, HardDrive, Power, RefreshCw, ShieldCheck, Trash2, UserCog, UserX, Users } from "lucide-react";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { useUserAccess } from "@/lib/auth/use-user-access";
@@ -225,12 +225,12 @@ export default function AdministrationPage() {
 
       <section className="overflow-hidden rounded-[28px] border border-gray-100 bg-white shadow-sm">
         <div className="flex flex-col gap-2 border-b border-gray-100 px-6 py-5 md:flex-row md:items-center md:justify-between">
-          <div><h2 className="font-semibold text-gray-900">Gestion des utilisateurs</h2><p className="mt-1 text-xs text-gray-500">Activez, désactivez ou bannissez un compte selon les permissions accordées.</p></div>
+          <div><h2 className="font-semibold text-gray-900">Gestion des utilisateurs</h2><p className="mt-1 text-xs text-gray-500">Activez, désactivez ou bannissez un compte selon les permissions accordées.</p><p className="mt-1 flex items-center gap-1.5 text-xs text-gray-500"><Trash2 className="h-3.5 w-3.5" />Par défaut, les utilisateurs peuvent consulter l&apos;historique, mais pas supprimer les exports.</p></div>
           <div className="flex items-center gap-2 text-xs font-semibold text-gray-500"><ShieldCheck className="h-4 w-4 text-[#1c6943]" />Accès administrateur protégé</div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full min-w-[900px] border-collapse text-left text-sm">
-            <thead><tr className="bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-500"><th className="px-6 py-4">Utilisateur</th><th className="px-4 py-4">Rôle</th><th className="px-4 py-4">Statut</th><th className="px-4 py-4">Droit historique</th><th className="px-4 py-4">Dernière activité</th><th className="px-4 py-4">Créé le</th><th className="px-6 py-4 text-right">Actions</th></tr></thead>
+            <thead><tr className="bg-gray-50 text-[11px] font-bold uppercase tracking-wider text-gray-500"><th className="px-6 py-4">Utilisateur</th><th className="px-4 py-4">Rôle</th><th className="px-4 py-4">Statut</th><th className="px-4 py-4">Suppression des historiques</th><th className="px-4 py-4">Dernière activité</th><th className="px-4 py-4">Créé le</th><th className="px-6 py-4 text-right">Actions</th></tr></thead>
             <tbody className="divide-y divide-gray-100">
               {isLoading && <tr><td colSpan={7} className="px-6 py-12 text-center text-gray-500">Chargement des comptes…</td></tr>}
               {!isLoading && users.length === 0 && <tr><td colSpan={7} className="px-6 py-12 text-center text-gray-500">Aucun compte utilisateur trouvé.</td></tr>}
