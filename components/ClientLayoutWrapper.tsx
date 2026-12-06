@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import NotificationStack from "@/components/NotificationStack";
+import ConnectionStatusOverlay from "@/components/ConnectionStatusOverlay";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { useUserAccess } from "@/lib/auth/use-user-access";
 
@@ -16,7 +17,7 @@ export default function ClientLayoutWrapper({
   const router = useRouter();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const { notifier } = useDonnees();
-  const { isActive, isAdmin, isLoading: accessLoading } = useUserAccess();
+  const { isActive, isAdmin, isLoading: accessLoading, accessState } = useUserAccess();
   const connectionNotificationShown = useRef(false);
 
   useEffect(() => {
@@ -38,10 +39,10 @@ export default function ClientLayoutWrapper({
   }, [accessLoading, isActive, isAdmin, notifier]);
 
   useEffect(() => {
-    if (!accessLoading && !isActive && !pathname.startsWith("/auth")) {
+    if (!accessLoading && accessState === "inactive" && !pathname.startsWith("/auth")) {
       router.replace("/auth/sign-in?account=disabled");
     }
-  }, [accessLoading, isActive, pathname, router]);
+  }, [accessLoading, accessState, pathname, router]);
 
   const handleToggle = () => {
     const nextState = !isCollapsed;
@@ -50,7 +51,13 @@ export default function ClientLayoutWrapper({
   };
 
   if (pathname.startsWith("/auth")) {
-    return <>{children}</>;
+    return (
+      <>
+        {children}
+        <ConnectionStatusOverlay />
+        <NotificationStack />
+      </>
+    );
   }
 
   return (
@@ -63,6 +70,7 @@ export default function ClientLayoutWrapper({
       >
         {children}
       </main>
+      <ConnectionStatusOverlay />
       <NotificationStack />
     </>
   );

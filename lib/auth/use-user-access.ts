@@ -3,28 +3,43 @@
 import { useEffect, useState } from "react";
 import type { AccessRole } from "@/lib/auth/access";
 
+export type AccessCheckState = "loading" | "active" | "inactive" | "unavailable";
+
 export function useUserAccess() {
   const [role, setRole] = useState<AccessRole | null>(null);
   const [isActive, setIsActive] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [accessState, setAccessState] = useState<AccessCheckState>("loading");
 
   useEffect(() => {
     let cancelled = false;
 
     const refreshAccess = () => {
       fetch("/api/access/me")
-        .then((response) => (response.ok ? response.json() : null))
+        .then(async (response) => {
+          if (!response.ok) {
+            if (!cancelled) {
+              setAccessState("unavailable");
+              setIsLoading(false);
+            }
+            return null;
+          }
+          return response.json();
+        })
         .then((payload) => {
-          if (!cancelled) {
+          if (!cancelled && payload) {
             setRole(payload?.access?.role ?? null);
-            setIsActive(payload?.access?.isActive ?? false);
+            const active = Boolean(payload?.access?.isActive);
+            setIsActive(active);
+            setAccessState(active ? "active" : "inactive");
             setIsLoading(false);
           }
         })
         .catch(() => {
           if (!cancelled) {
-            setRole(null);
-            setIsActive(false);
+            // Une erreur réseau ou serveur ne signifie pas que le compte est désactivé.
+            // Le proxy et les API restent les protections d'autorité côté serveur.
+            setAccessState("unavailable");
             setIsLoading(false);
           }
         });
@@ -39,5 +54,5 @@ export function useUserAccess() {
     };
   }, []);
 
-  return { role, isActive, isAdmin: role === "admin" && isActive, isLoading };
+  return { role, isActive, isAdmin: role === "admin" && isActive, isLoading, accessState };
 }
