@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import Sidebar from "@/components/Sidebar";
 import NotificationStack from "@/components/NotificationStack";
 import { useDonnees } from "@/contexts/DonneesContext";
@@ -13,16 +13,18 @@ export default function ClientLayoutWrapper({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const [isCollapsed, setIsCollapsed] = useState(false);
   const { notifier } = useDonnees();
   const { isActive, isAdmin, isLoading: accessLoading } = useUserAccess();
   const connectionNotificationShown = useRef(false);
 
   useEffect(() => {
-    const saved = localStorage.getItem("fipa_sidebar_collapsed");
-    if (saved !== null) {
-      setIsCollapsed(JSON.parse(saved));
-    }
+    const timer = window.setTimeout(() => {
+      const saved = localStorage.getItem("fipa_sidebar_collapsed");
+      if (saved !== null) setIsCollapsed(JSON.parse(saved));
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -34,6 +36,12 @@ export default function ClientLayoutWrapper({
       );
     }
   }, [accessLoading, isActive, isAdmin, notifier]);
+
+  useEffect(() => {
+    if (!accessLoading && !isActive && !pathname.startsWith("/auth")) {
+      router.replace("/auth/sign-in?account=disabled");
+    }
+  }, [accessLoading, isActive, pathname, router]);
 
   const handleToggle = () => {
     const nextState = !isCollapsed;

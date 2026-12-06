@@ -11,21 +11,31 @@ export function useUserAccess() {
   useEffect(() => {
     let cancelled = false;
 
-    fetch("/api/access/me")
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload) => {
-        if (!cancelled) {
-          setRole(payload?.access?.role ?? null);
-          setIsActive(payload?.access?.isActive ?? false);
-          setIsLoading(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setIsLoading(false);
-      });
+    const refreshAccess = () => {
+      fetch("/api/access/me")
+        .then((response) => (response.ok ? response.json() : null))
+        .then((payload) => {
+          if (!cancelled) {
+            setRole(payload?.access?.role ?? null);
+            setIsActive(payload?.access?.isActive ?? false);
+            setIsLoading(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setRole(null);
+            setIsActive(false);
+            setIsLoading(false);
+          }
+        });
+    };
+
+    refreshAccess();
+    const refreshTimer = window.setInterval(refreshAccess, 30_000);
 
     return () => {
       cancelled = true;
+      window.clearInterval(refreshTimer);
     };
   }, []);
 

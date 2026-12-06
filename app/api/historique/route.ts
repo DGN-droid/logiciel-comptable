@@ -6,6 +6,7 @@ import { rejectCrossOriginRequest } from "@/lib/auth/request-security";
 
 const STORAGE_LIMIT_BYTES = Number(process.env.HISTORY_STORAGE_LIMIT_BYTES ?? 1073741824);
 const MAX_RECORDED_FILE_SIZE_BYTES = 250 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 512 * 1024;
 
 function getSql() {
   const databaseUrl = process.env.DATABASE_URL;
@@ -24,9 +25,11 @@ async function ensureHistoryTable() {
       export_type TEXT NOT NULL,
       period_label TEXT,
       file_size_bytes BIGINT NOT NULL DEFAULT 0,
+      preview_json JSONB,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE app.export_history ADD COLUMN IF NOT EXISTS preview_json JSONB`;
   await sql`CREATE INDEX IF NOT EXISTS export_history_user_date ON app.export_history (auth_user_id, created_at DESC)`;
 }
 
@@ -44,17 +47,85 @@ function numberValue(value: unknown) {
   return Number.isFinite(result) && result >= 0 ? result : 0;
 }
 
-export async function GET() {
+function sanitizePreview(value: unknown) {
+  if (!Array.isArray(value)) return null;
+  const sheets = value.slice(0, 4).map((sheet) => {
+    if (!sheet || typeof sheet !== "object") return null;
+    const candidate = sheet as { nom?: unknown; lignes?: unknown };
+    if (typeof candidate.nom !== "string" || !Array.isArray(candidate.lignes)) return null;
+    const lignes = candidate.lignes.slice(0, 300).map((ligne) => {
+      if (!Array.isArray(ligne)) return null;
+      return ligne.slice(0, 30).map((cellule) => {
+        if (cellule === null || typeof cellule === "string" || typeof cellule === "number" || typeof cellule === "boolean") {
+          return typeof cellule === "string" ? cellule.slice(0, 500) : cellule;
+        }
+        return String(cellule).slice(0, 500);
+      });
+    });
+    return lignes.every(Boolean) ? { nom: candidate.nom.slice(0, 80), lignes } : null;
+  });
+  if (!sheets.every(Boolean)) return null;
+  const sanitized = sheets as Array<{ nom: string; lignes: Array<Array<string | number | boolean | null>> }>;
+  return JSON.stringify(sanitized).length <= MAX_PREVIEW_BYTES ? sanitized : null;
+}
+
+function serializePreview(value: unknown) {
+  if (!value) return null;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return null;
+  }
+}
+
+function mapEntry(entry: Record<string, unknown>) {
+  return {
+    id: String(entry.id),
+    userId: String(entry.auth_user_id),
+    userName: entry.display_name ? String(entry.display_name) : null,
+    fileName: String(entry.file_name),
+    exportType: String(entry.export_type),
+    periodLabel: entry.period_label ? String(entry.period_label) : null,
+    fileSizeBytes: numberValue(entry.file_size_bytes),
+    previewAvailable: Boolean(entry.preview_json),
+    createdAt: new Date(String(entry.created_at)).toISOString(),
+  };
+}
+
+export async function GET(request: Request) {
   try {
     const identity = await getIdentity();
     if (!identity) return NextResponse.json({ error: "Accès non autorisé." }, { status: 403 });
 
     await ensureHistoryTable();
     const sql = getSql();
+    const requestedId = new URL(request.url).searchParams.get("id");
+    if (requestedId) {
+      if (!/^\d+$/.test(requestedId)) return NextResponse.json({ error: "Identifiant invalide." }, { status: 400 });
+      const rows = identity.access.role === "admin"
+        ? await sql`
+            SELECT h.id, h.auth_user_id, h.file_name, h.export_type, h.period_label,
+                   h.file_size_bytes, h.preview_json, h.created_at, u.display_name
+            FROM app.export_history h
+            LEFT JOIN app.user_access u ON u.auth_user_id = h.auth_user_id
+            WHERE h.id = ${requestedId}
+            LIMIT 1
+          `
+        : await sql`
+            SELECT id, auth_user_id, file_name, export_type, period_label,
+                   file_size_bytes, preview_json, created_at, NULL::TEXT AS display_name
+            FROM app.export_history
+            WHERE id = ${requestedId} AND auth_user_id = ${identity.user.id}
+            LIMIT 1
+          `;
+      if (rows.length === 0) return NextResponse.json({ error: "Fichier introuvable." }, { status: 404 });
+      const entry = rows[0] as Record<string, unknown>;
+      return NextResponse.json({ entry: mapEntry(entry), apercu: entry.preview_json ?? null });
+    }
     const entries = identity.access.role === "admin"
       ? await sql`
           SELECT h.id, h.auth_user_id, h.file_name, h.export_type, h.period_label,
-                 h.file_size_bytes, h.created_at, u.display_name
+                 h.file_size_bytes, h.preview_json, h.created_at, u.display_name
           FROM app.export_history h
           LEFT JOIN app.user_access u ON u.auth_user_id = h.auth_user_id
           ORDER BY h.created_at DESC
@@ -62,7 +133,7 @@ export async function GET() {
         `
       : await sql`
           SELECT id, auth_user_id, file_name, export_type, period_label,
-                 file_size_bytes, created_at, NULL::TEXT AS display_name
+                 file_size_bytes, preview_json, created_at, NULL::TEXT AS display_name
           FROM app.export_history
           WHERE auth_user_id = ${identity.user.id}
           ORDER BY created_at DESC
@@ -75,6 +146,23 @@ export async function GET() {
       SELECT COUNT(DISTINCT COALESCE(NULLIF(period_label, ''), file_name)) AS document_count
       FROM app.export_history
     `;
+    const cleanupCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const cleanupRows = identity.access.role === "admin"
+      ? await sql`
+          SELECT id, file_name, export_type, period_label, file_size_bytes, created_at
+          FROM app.export_history
+          WHERE created_at < ${cleanupCutoff}
+          ORDER BY created_at ASC
+          LIMIT 100
+        `
+      : [];
+    const cleanupSummaryRows = identity.access.role === "admin"
+      ? await sql`
+          SELECT COUNT(*) AS cleanup_count, COALESCE(SUM(file_size_bytes), 0) AS cleanup_bytes
+          FROM app.export_history
+          WHERE created_at < ${cleanupCutoff}
+        `
+      : [];
     const databaseBytes = numberValue((sizeRows[0] as Record<string, unknown>)?.database_bytes);
     const historyBytes = numberValue((historySizeRows[0] as Record<string, unknown>)?.history_bytes);
     const totalEntries = numberValue((countRows[0] as Record<string, unknown>)?.total_entries);
@@ -82,16 +170,7 @@ export async function GET() {
     const storagePercent = Math.min(100, (databaseBytes / STORAGE_LIMIT_BYTES) * 100);
 
     return NextResponse.json({
-      entries: entries.map((entry) => ({
-        id: String(entry.id),
-        userId: String(entry.auth_user_id),
-        userName: entry.display_name ? String(entry.display_name) : null,
-        fileName: String(entry.file_name),
-        exportType: String(entry.export_type),
-        periodLabel: entry.period_label ? String(entry.period_label) : null,
-        fileSizeBytes: numberValue(entry.file_size_bytes),
-        createdAt: new Date(String(entry.created_at)).toISOString(),
-      })),
+      entries: entries.map((entry) => mapEntry(entry as Record<string, unknown>)),
       storage: {
         databaseBytes,
         historyBytes,
@@ -104,6 +183,19 @@ export async function GET() {
       documentCount,
       role: identity.access.role,
       canDeleteHistory: identity.access.role === "admin" || identity.access.canDeleteHistory,
+      cleanup: {
+        cutoff: cleanupCutoff,
+        count: numberValue((cleanupSummaryRows[0] as Record<string, unknown>)?.cleanup_count),
+        estimatedBytes: numberValue((cleanupSummaryRows[0] as Record<string, unknown>)?.cleanup_bytes),
+        entries: cleanupRows.map((entry) => ({
+          id: String(entry.id),
+          fileName: String(entry.file_name),
+          exportType: String(entry.export_type),
+          periodLabel: entry.period_label ? String(entry.period_label) : null,
+          fileSizeBytes: numberValue(entry.file_size_bytes),
+          createdAt: new Date(String(entry.created_at)).toISOString(),
+        })),
+      },
     });
   } catch (error) {
     console.error("Lecture de l'historique impossible", error);
@@ -124,11 +216,14 @@ export async function POST(request: Request) {
       exportType?: string;
       periodLabel?: string;
       fileSizeBytes?: number;
+      apercu?: unknown;
     };
     const fileName = body.fileName?.trim();
     const exportType = body.exportType?.trim();
     const periodLabel = body.periodLabel?.trim() ?? "";
     const fileSizeBytes = numberValue(body.fileSizeBytes);
+    const apercu = sanitizePreview(body.apercu);
+    const serializedPreview = serializePreview(apercu);
     if (
       !fileName ||
       !exportType ||
@@ -143,8 +238,8 @@ export async function POST(request: Request) {
     await ensureHistoryTable();
     const sql = getSql();
     await sql`
-      INSERT INTO app.export_history (auth_user_id, file_name, export_type, period_label, file_size_bytes)
-      VALUES (${identity.user.id}, ${fileName}, ${exportType}, ${periodLabel || null}, ${fileSizeBytes})
+      INSERT INTO app.export_history (auth_user_id, file_name, export_type, period_label, file_size_bytes, preview_json)
+      VALUES (${identity.user.id}, ${fileName}, ${exportType}, ${periodLabel || null}, ${fileSizeBytes}, ${serializedPreview}::jsonb)
     `;
     return NextResponse.json({ ok: true });
   } catch (error) {

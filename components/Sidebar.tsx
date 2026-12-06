@@ -63,6 +63,7 @@ const adminNavSections: NavSection[] = [
     title: "GESTION",
     items: [
       { label: "Administration", href: "/administration", icon: UserCog },
+      { label: "Historique des fichiers", href: "/historique", icon: History },
       { label: "Règles de majoration", href: "/regles-majoration", icon: Sliders },
     ],
   },

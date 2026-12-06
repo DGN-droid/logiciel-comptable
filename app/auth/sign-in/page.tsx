@@ -18,6 +18,7 @@ function SignInPageContent() {
 
   const accountCreated = searchParams.get("created") === "1";
   const emailVerified = searchParams.get("verified") === "1";
+  const accountDisabled = searchParams.get("account") === "disabled";
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -70,6 +71,13 @@ function SignInPageContent() {
       {emailVerified && (
         <div className="mb-5 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
           Votre adresse e-mail est confirmée. Vous pouvez maintenant vous connecter.
+        </div>
+      )}
+
+      {accountDisabled && (
+        <div className="mb-5 flex items-start gap-2 rounded-2xl border border-orange-200 bg-orange-50 px-4 py-3 text-sm font-medium text-orange-900" role="alert">
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>Votre compte a été bloqué par l’administrateur. Contactez l’administrateur pour demander son déblocage.</span>
         </div>
       )}
 

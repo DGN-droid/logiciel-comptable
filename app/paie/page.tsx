@@ -59,7 +59,7 @@ export default function PaiePage() {
 
   const exporterPaie = () => {
     const fileName = "paie-s30.csv";
-    const fileSizeBytes = telechargerCSV(fileName, [
+    const lignes = [
       ["Agent", "Salaire de base", "Heures supplémentaires", "Montant HS", "Inclure HS", "Salaire total", "Primes"],
       ...lignesPaie.map(({ agent, resultatSemaine, resultatPaie }) => [
         agent.nomComplet,
@@ -70,8 +70,9 @@ export default function PaiePage() {
         agent.salaireBaseMensuel === null ? "Paie non définie" : `${resultatPaie.salaireTotal} FCFA`,
         agent.primes.length === 0 ? "Aucune prime" : agent.primes.map((prime) => `${prime.libelle}: ${prime.montant} FCFA`).join(" | "),
       ]),
-    ]);
-    void enregistrerExportHistorique({ fileName, exportType: "paie", periodLabel: "S30", fileSizeBytes });
+    ];
+    const fileSizeBytes = telechargerCSV(fileName, lignes);
+    void enregistrerExportHistorique({ fileName, exportType: "paie", periodLabel: "S30", fileSizeBytes, apercu: [{ nom: "Paie", lignes }] });
   };
 
   return (
