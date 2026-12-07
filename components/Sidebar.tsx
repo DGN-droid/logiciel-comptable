@@ -94,6 +94,7 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
     role: "admin" | "user" | null;
   }>({ name: null, email: null, role: null });
   const [profileLoaded, setProfileLoaded] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,8 +124,16 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const roleLabel = profile.role === "admin" ? "Administrateur" : "Utilisateur";
   const isAdmin = profile.role === "admin";
   const visibleNavSections = !profileLoaded ? [] : isAdmin ? adminNavSections : navSections;
+  const initials = displayName
+    .trim()
+    .split(/\s+/)
+    .map((part) => part[0])
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
 
   async function handleSignOut() {
+    setProfileOpen(false);
     await authClient.signOut();
     router.replace("/auth/sign-in");
     router.refresh();
@@ -132,7 +141,7 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
 
   return (
     <aside
-      className={`fixed left-0 top-0 z-30 flex h-screen flex-col overflow-hidden border-r border-white/10 bg-gradient-to-b from-[#1f754b] via-[#17643f] to-[#104c30] text-white shadow-[8px_0_30px_rgba(10,54,34,0.12)] transition-[width] duration-300 ${
+      className={`fixed left-0 top-0 z-30 flex h-screen flex-col overflow-visible border-r border-white/10 bg-gradient-to-b from-[#1f754b] via-[#17643f] to-[#104c30] text-white shadow-[8px_0_30px_rgba(10,54,34,0.12)] transition-[width] duration-300 ${
         isCollapsed ? "w-[72px]" : "w-[260px]"
       }`}
     >
@@ -269,6 +278,23 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
       </div>
 
       <div className={`relative z-10 shrink-0 border-t border-white/10 bg-black/10 p-3 ${isCollapsed ? "flex justify-center" : ""}`}>
+        {profileOpen && (
+          <div className={`absolute z-50 rounded-2xl border border-white/15 bg-[#123f2b] p-3 shadow-2xl ring-1 ring-black/10 ${isCollapsed ? "bottom-2 left-full ml-3 w-60" : "bottom-full right-3 mb-2 w-64"}`}>
+            <div className="border-b border-white/10 px-2 pb-3">
+              <p className="truncate text-sm font-bold text-white">{displayName}</p>
+              {profile.email && <p className="mt-1 truncate text-[11px] text-emerald-200">{profile.email}</p>}
+              <span className="mt-2 inline-flex rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-100">{roleLabel}</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="mt-3 flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-semibold text-red-100 transition hover:bg-red-500/20 hover:text-white"
+            >
+              <LogOut className="h-4 w-4" />
+              Se déconnecter
+            </button>
+          </div>
+        )}
         {isCollapsed ? (
           <div className="flex flex-col items-center gap-2">
             <button
@@ -280,20 +306,29 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
             >
               <LogOut className="h-4 w-4" />
             </button>
-            <div
-              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold uppercase text-white shadow-inner ring-1 ring-white/20"
+            <button
+              type="button"
+              onClick={() => setProfileOpen((open) => !open)}
+              aria-expanded={profileOpen}
+              className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold uppercase text-white shadow-inner ring-1 ring-white/20 transition hover:-translate-y-0.5 hover:bg-white/25 hover:shadow-md ${profileOpen ? "ring-2 ring-emerald-200" : ""}`}
               title={`${displayName} (${roleLabel})`}
             >
               <span className="absolute right-0.5 top-0.5 h-2.5 w-2.5 rounded-full bg-emerald-300 ring-2 ring-[#145b39]" />
-              {displayName.slice(0, 2)}
-            </div>
+              {initials}
+            </button>
           </div>
         ) : (
           <div className="flex items-center gap-3 rounded-2xl px-2 py-2 transition-all duration-200 hover:-translate-y-0.5 hover:bg-white/10 hover:shadow-sm">
-            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold text-white shadow-inner ring-1 ring-white/20">
+            <button
+              type="button"
+              onClick={() => setProfileOpen((open) => !open)}
+              aria-expanded={profileOpen}
+              className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-sm font-bold text-white shadow-inner ring-1 ring-white/20 transition hover:-translate-y-0.5 hover:bg-white/25 hover:shadow-md ${profileOpen ? "ring-2 ring-emerald-200" : ""}`}
+              title="Ouvrir le profil"
+            >
               <span className="absolute right-0 top-0 h-2.5 w-2.5 rounded-full bg-emerald-300 ring-2 ring-[#145b39]" />
-              {displayName.slice(0, 2).toUpperCase()}
-            </div>
+              {initials}
+            </button>
             <div className="min-w-0 flex-1 overflow-hidden">
               <p className="truncate text-[13px] font-semibold text-white">{displayName}</p>
               <p className="truncate text-[11px] text-emerald-200">{roleLabel}</p>
