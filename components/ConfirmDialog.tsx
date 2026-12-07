@@ -9,6 +9,9 @@ export default function ConfirmDialog({
   confirmLabel = "Confirmer",
   cancelLabel = "Annuler",
   tone = "danger",
+  permanentOption,
+  permanentChecked = false,
+  onPermanentChange,
   onConfirm,
   onCancel,
 }: {
@@ -18,6 +21,9 @@ export default function ConfirmDialog({
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: "danger" | "primary";
+  permanentOption?: string;
+  permanentChecked?: boolean;
+  onPermanentChange?: (checked: boolean) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -33,6 +39,17 @@ export default function ConfirmDialog({
           </div>
           <button type="button" onClick={onCancel} className="rounded-xl p-1.5 text-gray-400 transition hover:bg-gray-100 hover:text-gray-700" aria-label="Fermer"><X className="h-5 w-5" /></button>
         </header>
+        {permanentOption && onPermanentChange && (
+          <label className="mx-6 mt-4 flex cursor-pointer items-start gap-3 rounded-2xl border border-red-100 bg-red-50/70 p-3 text-sm text-red-900">
+            <input
+              type="checkbox"
+              checked={permanentChecked}
+              onChange={(event) => onPermanentChange(event.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-red-600"
+            />
+            <span>{permanentOption}</span>
+          </label>
+        )}
         <footer className="flex justify-end gap-3 px-6 py-4">
           <button type="button" onClick={onCancel} className="rounded-[14px] border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm font-semibold text-gray-700 transition hover:bg-gray-100">{cancelLabel}</button>
           <button type="button" onClick={onConfirm} className={`rounded-[14px] px-4 py-2.5 text-sm font-semibold text-white transition hover:-translate-y-0.5 ${tone === "danger" ? "bg-red-600 hover:bg-red-700" : "bg-[#1c6943] hover:bg-[#155435]"}`}>{confirmLabel}</button>

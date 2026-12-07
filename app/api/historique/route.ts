@@ -30,7 +30,18 @@ async function ensureHistoryTable() {
     )
   `;
   await sql`ALTER TABLE app.export_history ADD COLUMN IF NOT EXISTS preview_json JSONB`;
+  await sql`ALTER TABLE app.export_history ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE app.export_history ADD COLUMN IF NOT EXISTS trash_expires_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE app.export_history ADD COLUMN IF NOT EXISTS deleted_by TEXT`;
   await sql`CREATE INDEX IF NOT EXISTS export_history_user_date ON app.export_history (auth_user_id, created_at DESC)`;
+  await sql`CREATE INDEX IF NOT EXISTS export_history_trash_date ON app.export_history (deleted_at, trash_expires_at)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS app.export_history_trash_state (
+      scope_key TEXT PRIMARY KEY,
+      first_deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+  await sql`DELETE FROM app.export_history WHERE deleted_at IS NOT NULL AND trash_expires_at IS NOT NULL AND trash_expires_at <= NOW()`;
 }
 
 async function getIdentity() {
@@ -89,6 +100,9 @@ function mapEntry(entry: Record<string, unknown>) {
     fileSizeBytes: numberValue(entry.file_size_bytes),
     previewAvailable: Boolean(entry.preview_json),
     createdAt: new Date(String(entry.created_at)).toISOString(),
+    deletedAt: entry.deleted_at ? new Date(String(entry.deleted_at)).toISOString() : null,
+    trashExpiresAt: entry.trash_expires_at ? new Date(String(entry.trash_expires_at)).toISOString() : null,
+    deletedBy: entry.deleted_by ? String(entry.deleted_by) : null,
   };
 }
 
@@ -105,7 +119,8 @@ export async function GET(request: Request) {
       const rows = identity.access.role === "admin"
         ? await sql`
             SELECT h.id, h.auth_user_id, h.file_name, h.export_type, h.period_label,
-                   h.file_size_bytes, h.preview_json, h.created_at, u.display_name
+                   h.file_size_bytes, h.preview_json, h.created_at, h.deleted_at,
+                   h.trash_expires_at, h.deleted_by, u.display_name
             FROM app.export_history h
             LEFT JOIN app.user_access u ON u.auth_user_id = h.auth_user_id
             WHERE h.id = ${requestedId}
@@ -113,7 +128,8 @@ export async function GET(request: Request) {
           `
         : await sql`
             SELECT id, auth_user_id, file_name, export_type, period_label,
-                   file_size_bytes, preview_json, created_at, NULL::TEXT AS display_name
+                   file_size_bytes, preview_json, created_at, deleted_at,
+                   trash_expires_at, deleted_by, NULL::TEXT AS display_name
             FROM app.export_history
             WHERE id = ${requestedId} AND auth_user_id = ${identity.user.id}
             LIMIT 1
@@ -125,33 +141,66 @@ export async function GET(request: Request) {
     const entries = identity.access.role === "admin"
       ? await sql`
           SELECT h.id, h.auth_user_id, h.file_name, h.export_type, h.period_label,
-                 h.file_size_bytes, h.preview_json, h.created_at, u.display_name
+                 h.file_size_bytes, h.preview_json, h.created_at, h.deleted_at,
+                 h.trash_expires_at, h.deleted_by, u.display_name
           FROM app.export_history h
           LEFT JOIN app.user_access u ON u.auth_user_id = h.auth_user_id
+          WHERE h.deleted_at IS NULL
           ORDER BY h.created_at DESC
           LIMIT 500
         `
       : await sql`
           SELECT id, auth_user_id, file_name, export_type, period_label,
-                 file_size_bytes, preview_json, created_at, NULL::TEXT AS display_name
+                 file_size_bytes, preview_json, created_at, deleted_at,
+                 trash_expires_at, deleted_by, NULL::TEXT AS display_name
           FROM app.export_history
-          WHERE auth_user_id = ${identity.user.id}
+          WHERE auth_user_id = ${identity.user.id} AND deleted_at IS NULL
           ORDER BY created_at DESC
           LIMIT 200
         `;
+    const trashEntries = identity.access.role === "admin"
+      ? await sql`
+          SELECT h.id, h.auth_user_id, h.file_name, h.export_type, h.period_label,
+                 h.file_size_bytes, h.preview_json, h.created_at, h.deleted_at,
+                 h.trash_expires_at, h.deleted_by, u.display_name
+          FROM app.export_history h
+          LEFT JOIN app.user_access u ON u.auth_user_id = h.auth_user_id
+          WHERE h.deleted_at IS NOT NULL
+          ORDER BY h.deleted_at DESC
+          LIMIT 500
+        `
+      : await sql`
+          SELECT id, auth_user_id, file_name, export_type, period_label,
+                 file_size_bytes, preview_json, created_at, deleted_at,
+                 trash_expires_at, deleted_by, NULL::TEXT AS display_name
+          FROM app.export_history
+          WHERE auth_user_id = ${identity.user.id} AND deleted_at IS NOT NULL
+          ORDER BY deleted_at DESC
+          LIMIT 200
+        `;
+    const trashScope = identity.access.role === "admin" ? "global" : `user:${identity.user.id}`;
+    const trashStateRows = await sql`
+      SELECT 1
+      FROM app.export_history_trash_state
+      WHERE scope_key = ${trashScope}
+      LIMIT 1
+    `;
     const sizeRows = await sql`SELECT pg_database_size(current_database()) AS database_bytes`;
-    const historySizeRows = await sql`SELECT COALESCE(SUM(file_size_bytes), 0) AS history_bytes FROM app.export_history`;
-    const countRows = await sql`SELECT COUNT(*) AS total_entries FROM app.export_history`;
+    const historySizeRows = await sql`SELECT COALESCE(SUM(file_size_bytes), 0) AS history_bytes FROM app.export_history WHERE deleted_at IS NULL`;
+    const trashSizeRows = await sql`SELECT COALESCE(SUM(file_size_bytes), 0) AS trash_bytes FROM app.export_history WHERE deleted_at IS NOT NULL`;
+    const countRows = await sql`SELECT COUNT(*) AS total_entries FROM app.export_history WHERE deleted_at IS NULL`;
+    const trashCountRows = await sql`SELECT COUNT(*) AS trash_entries FROM app.export_history WHERE deleted_at IS NOT NULL`;
     const documentCountRows = await sql`
       SELECT COUNT(DISTINCT COALESCE(NULLIF(period_label, ''), file_name)) AS document_count
       FROM app.export_history
+      WHERE deleted_at IS NULL
     `;
     const cleanupCutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
     const cleanupRows = identity.access.role === "admin"
       ? await sql`
           SELECT id, file_name, export_type, period_label, file_size_bytes, created_at
           FROM app.export_history
-          WHERE created_at < ${cleanupCutoff}
+          WHERE deleted_at IS NULL AND created_at < ${cleanupCutoff}
           ORDER BY created_at ASC
           LIMIT 100
         `
@@ -160,17 +209,22 @@ export async function GET(request: Request) {
       ? await sql`
           SELECT COUNT(*) AS cleanup_count, COALESCE(SUM(file_size_bytes), 0) AS cleanup_bytes
           FROM app.export_history
-          WHERE created_at < ${cleanupCutoff}
+          WHERE deleted_at IS NULL AND created_at < ${cleanupCutoff}
         `
       : [];
     const databaseBytes = numberValue((sizeRows[0] as Record<string, unknown>)?.database_bytes);
     const historyBytes = numberValue((historySizeRows[0] as Record<string, unknown>)?.history_bytes);
+    const trashBytes = numberValue((trashSizeRows[0] as Record<string, unknown>)?.trash_bytes);
     const totalEntries = numberValue((countRows[0] as Record<string, unknown>)?.total_entries);
+    const trashCount = numberValue((trashCountRows[0] as Record<string, unknown>)?.trash_entries);
     const documentCount = numberValue((documentCountRows[0] as Record<string, unknown>)?.document_count);
     const storagePercent = Math.min(100, (databaseBytes / STORAGE_LIMIT_BYTES) * 100);
 
     return NextResponse.json({
       entries: entries.map((entry) => mapEntry(entry as Record<string, unknown>)),
+      trashEntries: trashEntries.map((entry) => mapEntry(entry as Record<string, unknown>)),
+      trashCount,
+      trashAvailable: trashStateRows.length > 0,
       storage: {
         databaseBytes,
         historyBytes,
@@ -178,6 +232,7 @@ export async function GET(request: Request) {
         percent: storagePercent,
         availableBytes: Math.max(0, STORAGE_LIMIT_BYTES - databaseBytes),
         availablePercent: Math.max(0, 100 - storagePercent),
+        trashBytes,
       },
       totalEntries,
       documentCount,
@@ -266,14 +321,71 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: "La suppression de l'historique n'est pas autorisée pour ce compte." }, { status: 403 });
     }
 
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    if (identity.access.role === "admin") {
+      await sql`
+        UPDATE app.export_history
+        SET deleted_at = NOW(), trash_expires_at = ${expiresAt}, deleted_by = ${identity.user.id}
+        WHERE id = ${id} AND deleted_at IS NULL
+      `;
+    } else {
+      await sql`
+        UPDATE app.export_history
+        SET deleted_at = NOW(), trash_expires_at = ${expiresAt}, deleted_by = ${identity.user.id}
+        WHERE id = ${id} AND auth_user_id = ${identity.user.id} AND deleted_at IS NULL
+      `;
+    }
+    const trashScope = identity.access.role === "admin" ? "global" : `user:${identity.user.id}`;
+    await sql`
+      INSERT INTO app.export_history_trash_state (scope_key)
+      VALUES (${trashScope})
+      ON CONFLICT (scope_key) DO NOTHING
+    `;
+    return NextResponse.json({ ok: true, action: "trash", expiresAt });
+  } catch (error) {
+    console.error("Suppression de l'export impossible", error);
+    return NextResponse.json({ error: "L'entrée n'a pas pu être supprimée." }, { status: 500 });
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const originError = rejectCrossOriginRequest(request);
+    if (originError) return originError;
+
+    const identity = await getIdentity();
+    if (!identity) return NextResponse.json({ error: "Accès non autorisé." }, { status: 403 });
+    if (identity.access.role !== "admin" && !identity.access.canDeleteHistory) {
+      return NextResponse.json({ error: "La gestion de la corbeille n'est pas autorisée pour ce compte." }, { status: 403 });
+    }
+
+    const body = (await request.json()) as { id?: string; action?: "restore" | "permanent" };
+    const id = body.id?.trim();
+    if (!id || !/^\d+$/.test(id)) return NextResponse.json({ error: "Identifiant invalide." }, { status: 400 });
+    if (body.action !== "restore" && body.action !== "permanent") {
+      return NextResponse.json({ error: "Action de corbeille invalide." }, { status: 400 });
+    }
+
+    await ensureHistoryTable();
+    const sql = getSql();
+
+    if (body.action === "restore") {
+      if (identity.access.role === "admin") {
+        await sql`UPDATE app.export_history SET deleted_at = NULL, trash_expires_at = NULL, deleted_by = NULL WHERE id = ${id} AND deleted_at IS NOT NULL`;
+      } else {
+        await sql`UPDATE app.export_history SET deleted_at = NULL, trash_expires_at = NULL, deleted_by = NULL WHERE id = ${id} AND auth_user_id = ${identity.user.id} AND deleted_at IS NOT NULL`;
+      }
+      return NextResponse.json({ ok: true, action: "restore" });
+    }
+
     if (identity.access.role === "admin") {
       await sql`DELETE FROM app.export_history WHERE id = ${id}`;
     } else {
       await sql`DELETE FROM app.export_history WHERE id = ${id} AND auth_user_id = ${identity.user.id}`;
     }
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, action: "permanent" });
   } catch (error) {
-    console.error("Suppression de l'export impossible", error);
-    return NextResponse.json({ error: "L'entrée n'a pas pu être supprimée." }, { status: 500 });
+    console.error("Gestion de la corbeille impossible", error);
+    return NextResponse.json({ error: "La corbeille n'a pas pu être mise à jour." }, { status: 500 });
   }
 }

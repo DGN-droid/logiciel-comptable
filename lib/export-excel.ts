@@ -116,8 +116,10 @@ export function telechargerBilanExcel(
   libelleSemaine: string,
 ): number {
   const classeur = creerClasseur([
-    { nom: `Décompte ${libelleSemaine}`, lignes: feuilleSemaine },
-    { nom: `Cumul HS ${libelleSemaine}`, lignes: feuilleCumul },
+    // Le même style jour/nuit que le bilan bref :
+    // ligne normale blanche, ligne « (Nuit) » bleu clair.
+    { nom: `Décompte ${libelleSemaine}`, lignes: feuilleSemaine, style: "modeleClient" },
+    { nom: `Cumul HS ${libelleSemaine}`, lignes: feuilleCumul, style: "modeleClient" },
   ]);
   const contenu = XLSX.write(classeur, { bookType: "xlsx", type: "array", cellStyles: true });
   const blob = new Blob([contenu], {

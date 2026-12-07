@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { Archive, Database, Eye, FileSpreadsheet, RefreshCw, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { Archive, Database, Eye, FileSpreadsheet, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
 import ModalApercuExport, { type ApercuFeuille } from "@/components/ModalApercuExport";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import { useDonnees } from "@/contexts/DonneesContext";
@@ -15,6 +15,9 @@ interface HistoryEntry {
   fileSizeBytes: number;
   previewAvailable: boolean;
   createdAt: string;
+  deletedAt?: string | null;
+  trashExpiresAt?: string | null;
+  deletedBy?: string | null;
 }
 
 interface PreviewResponse {
@@ -24,6 +27,9 @@ interface PreviewResponse {
 
 interface HistoryResponse {
   entries: HistoryEntry[];
+  trashEntries: HistoryEntry[];
+  trashCount: number;
+  trashAvailable: boolean;
   role: "admin" | "user";
   canDeleteHistory: boolean;
   storage: {
@@ -38,6 +44,15 @@ interface HistoryResponse {
     estimatedBytes: number;
     entries: Array<{ id: string; fileName: string; exportType: string; periodLabel: string | null; fileSizeBytes: number; createdAt: string }>;
   };
+}
+
+interface ConfirmationState {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  action: "trash" | "restore" | "permanent";
+  id: string;
+  allowPermanent?: boolean;
 }
 
 function formatBytes(bytes: number) {
@@ -67,7 +82,9 @@ export default function HistoriquePage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
-  const [confirmation, setConfirmation] = useState<{ title: string; message: string; confirmLabel: string; action: () => Promise<void> } | null>(null);
+  const [confirmation, setConfirmation] = useState<ConfirmationState | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
+  const [permanentDelete, setPermanentDelete] = useState(false);
   const { notifier } = useDonnees();
 
   const loadHistory = async () => {
@@ -97,26 +114,100 @@ export default function HistoriquePage() {
 
   const storageWarning = useMemo(() => (data?.storage.percent ?? 0) >= 50, [data]);
 
-  const removeEntry = async (id: string) => {
-    const response = await fetch(`/api/historique?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+  const removeEntry = async (id: string, permanently = false) => {
+    const response = permanently
+      ? await fetch("/api/historique", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id, action: "permanent" }),
+        })
+      : await fetch(`/api/historique?id=${encodeURIComponent(id)}`, { method: "DELETE" });
     if (response.ok) {
-      notifier("Historique supprimé.", "success");
+      notifier(permanently ? "Fichier supprimé définitivement." : "Fichier déplacé vers la corbeille pour 30 jours.", "success");
       await loadHistory();
     } else {
-      setError("Cette entrée n'a pas pu être supprimée.");
+      const payload = await response.json().catch(() => null);
+      setError(payload?.error || "Cette entrée n'a pas pu être supprimée.");
     }
   };
 
   const requestDelete = (entry: HistoryEntry) => {
+    setPermanentDelete(false);
     setConfirmation({
-      title: "Supprimer cet historique ?",
-      message: `La trace de « ${entry.fileName} » sera supprimée de la plateforme. Cette action ne supprime pas un fichier déjà téléchargé sur un ordinateur.`,
-      confirmLabel: "Supprimer",
-      action: async () => removeEntry(entry.id),
+      id: entry.id,
+      action: "trash",
+      title: "Envoyer ce fichier dans la corbeille ?",
+      message: `« ${entry.fileName} » sera conservé dans la corbeille pendant 30 jours avant suppression automatique.`,
+      confirmLabel: "Envoyer à la corbeille",
+      allowPermanent: true,
     });
   };
 
+  const requestRestore = (entry: HistoryEntry) => {
+    setConfirmation({
+      id: entry.id,
+      action: "restore",
+      title: "Restaurer ce fichier ?",
+      message: `« ${entry.fileName} » redeviendra visible dans l’historique actif.`,
+      confirmLabel: "Restaurer",
+    });
+  };
+
+  const requestPermanentDelete = (entry: HistoryEntry) => {
+    setPermanentDelete(false);
+    setConfirmation({
+      id: entry.id,
+      action: "permanent",
+      title: "Supprimer définitivement ?",
+      message: `« ${entry.fileName} » sera supprimé immédiatement de l’historique et ne pourra pas être restauré.`,
+      confirmLabel: "Supprimer définitivement",
+    });
+  };
+
+  const executeConfirmation = async () => {
+    if (!confirmation) return;
+    const current = confirmation;
+    setConfirmation(null);
+
+    if (current.action === "trash") {
+      await removeEntry(current.id, current.allowPermanent === true && permanentDelete);
+      return;
+    }
+
+    if (current.action === "permanent") {
+      await removeEntry(current.id, true);
+      return;
+    }
+
+    const response = await fetch("/api/historique", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: current.id, action: "restore" }),
+    });
+
+    if (response.ok) {
+      notifier("Fichier restauré dans l’historique.", "success");
+      await loadHistory();
+    } else {
+      const payload = await response.json().catch(() => null);
+      setError(payload?.error || "Le fichier n'a pas pu être restauré.");
+    }
+  };
+
   const level = storageLevel(data?.storage.percent ?? 0);
+  const isAdmin = data?.role === "admin";
+  const canDeleteHistory = data?.canDeleteHistory ?? false;
+
+  const groupedEntries = useMemo(() => {
+    const groups = new Map<string, HistoryEntry[]>();
+    for (const entry of data?.entries ?? []) {
+      const period = entry.periodLabel || "Période non précisée";
+      const current = groups.get(period) ?? [];
+      current.push(entry);
+      groups.set(period, current);
+    }
+    return Array.from(groups.entries()).map(([period, entries]) => ({ period, entries }));
+  }, [data?.entries]);
 
   const openPreview = async (id: string) => {
     setError("");
@@ -144,13 +235,25 @@ export default function HistoriquePage() {
             Retrouvez les bilans et fichiers générés depuis la plateforme.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadHistory()}
-          className="inline-flex items-center justify-center gap-2 rounded-2xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-[#264387] shadow-sm hover:bg-gray-50"
-        >
-          <RefreshCw className="h-4 w-4" /> Actualiser
-        </button>
+        <div className="flex flex-wrap justify-end gap-3">
+          {data?.trashAvailable && (
+            <button
+              type="button"
+              onClick={() => setShowTrash((visible) => !visible)}
+              className={`relative inline-flex items-center justify-center gap-2 rounded-2xl border px-4 py-2 text-sm font-semibold shadow-sm transition ${showTrash ? "border-red-200 bg-red-50 text-red-700" : "border-gray-200 bg-white text-red-600 hover:bg-red-50"}`}
+            >
+              <Trash2 className="h-4 w-4" /> Corbeille
+              <span className="rounded-full bg-red-600 px-2 py-0.5 text-[11px] font-bold text-white">{data.trashCount}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadHistory()}
+            className="inline-flex items-center justify-center gap-2 rounded-2xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-[#264387] shadow-sm hover:bg-gray-50"
+          >
+            <RefreshCw className="h-4 w-4" /> Actualiser
+          </button>
+        </div>
       </header>
 
       {data && (
@@ -190,13 +293,42 @@ export default function HistoriquePage() {
         </section>
       )}
 
+      {showTrash && data?.trashAvailable && (
+        <section className="overflow-hidden rounded-[28px] border border-red-200 bg-red-50/60 shadow-sm" aria-label="Corbeille des fichiers">
+          <div className="flex flex-col gap-3 border-b border-red-100 px-6 py-5 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="flex items-center gap-2 font-semibold text-red-950"><Trash2 className="h-5 w-5" /> Corbeille</h2>
+              <p className="mt-1 text-xs text-red-800">Les fichiers y restent 30 jours avant suppression automatique. Vous pouvez les restaurer ou les supprimer définitivement.</p>
+            </div>
+            <span className="rounded-full bg-white/80 px-3 py-1 text-xs font-bold text-red-800">{data.trashCount} élément{data.trashCount > 1 ? "s" : ""}</span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[760px] border-collapse text-left text-sm">
+              <thead><tr className="bg-red-100/60 text-[11px] font-bold uppercase tracking-wider text-red-900"><th className="px-6 py-4">Fichier</th><th className="px-4 py-4">Période</th>{data.role === "admin" && <th className="px-4 py-4">Utilisateur</th>}<th className="px-4 py-4">Suppression automatique</th><th className="px-6 py-4 text-right">Actions</th></tr></thead>
+              <tbody className="divide-y divide-red-100">
+                {data.trashEntries.length === 0 && <tr><td colSpan={data.role === "admin" ? 5 : 4} className="px-6 py-10 text-center text-sm text-red-800">La corbeille est vide. Les prochains fichiers supprimés apparaîtront ici.</td></tr>}
+                {data.trashEntries.map((entry) => (
+                  <tr key={entry.id} className="fipa-list-row bg-white/60">
+                    <td className="px-6 py-4 font-semibold text-gray-900"><span className="flex items-center gap-2"><FileSpreadsheet className="h-4 w-4 text-red-600" />{entry.fileName}</span><span className="mt-1 block text-xs font-normal text-gray-500">Supprimé le {entry.deletedAt ? new Date(entry.deletedAt).toLocaleString("fr-FR") : "—"}</span></td>
+                    <td className="px-4 py-4 text-gray-600">{entry.periodLabel ?? "—"}</td>
+                    {data.role === "admin" && <td className="px-4 py-4 text-gray-600">{entry.userName ?? "Utilisateur"}</td>}
+                    <td className="px-4 py-4 text-gray-600">{entry.trashExpiresAt ? new Date(entry.trashExpiresAt).toLocaleDateString("fr-FR") : "—"}</td>
+                    <td className="px-6 py-4"><div className="flex justify-end gap-2"><button type="button" onClick={() => requestRestore(entry)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#1c6943] hover:bg-emerald-50"><RotateCcw className="h-4 w-4" />Restaurer</button><button type="button" onClick={() => requestPermanentDelete(entry)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-100"><Trash2 className="h-4 w-4" />Supprimer définitivement</button></div></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
       {error && <div className="rounded-2xl border border-red-200 bg-red-50 px-5 py-4 text-sm font-medium text-red-700">{error}</div>}
 
       <section className="overflow-hidden rounded-[28px] border border-gray-100 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-gray-100 px-6 py-5">
           <div>
             <h2 className="font-semibold text-gray-900">Fichiers générés</h2>
-            <p className="mt-1 text-xs text-gray-500">Consultez les exports en ligne sans téléchargement. La suppression retire uniquement leur trace dans l’application.</p>
+            <p className="mt-1 text-xs text-gray-500">Consultez les exports en ligne sans téléchargement. Une suppression les envoie d’abord dans la corbeille pendant 30 jours.</p>
           </div>
         </div>
         <div className="overflow-x-auto">
@@ -215,23 +347,38 @@ export default function HistoriquePage() {
             <tbody className="divide-y divide-gray-100">
               {isLoading && <tr><td colSpan={data?.role === "admin" ? 7 : 6} className="px-6 py-12 text-center text-gray-500">Chargement de l’historique…</td></tr>}
               {!isLoading && data?.entries.length === 0 && <tr><td colSpan={data?.role === "admin" ? 7 : 6} className="px-6 py-12 text-center text-gray-500">Aucun export enregistré pour le moment.</td></tr>}
-              {data?.entries.map((entry) => (
-                <tr key={entry.id} className="fipa-list-row">
-                  <td className="px-6 py-4 font-semibold text-gray-900"><span className="flex items-center gap-2"><FileSpreadsheet className="h-4 w-4 text-[#1c6943]" />{entry.fileName}</span></td>
-                  <td className="px-4 py-4 text-gray-600">{formatType(entry.exportType)}</td>
-                  <td className="px-4 py-4 text-gray-600">{entry.periodLabel ?? "—"}</td>
-                  {data.role === "admin" && <td className="px-4 py-4 text-gray-600">{entry.userName ?? "Utilisateur"}</td>}
-                  <td className="px-4 py-4 text-gray-600">{new Date(entry.createdAt).toLocaleString("fr-FR")}</td>
-                  <td className="px-4 py-4 text-gray-600">{formatBytes(entry.fileSizeBytes)}</td>
-                  <td className="px-6 py-4 text-right"><div className="flex justify-end gap-2">{entry.previewAvailable && <button type="button" onClick={() => void openPreview(entry.id)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#264387] hover:bg-blue-50" title="Consulter sans télécharger"><Eye className="h-4 w-4" />Consulter</button>}{data.canDeleteHistory ? <button type="button" onClick={() => requestDelete(entry)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" title="Supprimer de l’historique"><Trash2 className="h-4 w-4" />Supprimer</button> : <span className="self-center text-xs text-gray-400">Suppression désactivée</span>}</div></td>
-                </tr>
+              {groupedEntries.map((group) => (
+                <Fragment key={group.period}>
+                  <tr><td colSpan={isAdmin ? 7 : 6} className="bg-[#f4f7fb] px-6 py-3 text-xs font-bold uppercase tracking-wider text-[#264387]">{group.period}</td></tr>
+                  {group.entries.map((entry) => (
+                    <tr key={entry.id} className="fipa-list-row">
+                      <td className="px-6 py-4 font-semibold text-gray-900"><span className="flex items-center gap-2"><FileSpreadsheet className="h-4 w-4 text-[#1c6943]" />{entry.fileName}</span></td>
+                      <td className="px-4 py-4 text-gray-600">{formatType(entry.exportType)}</td>
+                      <td className="px-4 py-4 text-gray-600">{entry.periodLabel ?? "—"}</td>
+                      {isAdmin && <td className="px-4 py-4 text-gray-600">{entry.userName ?? "Utilisateur"}</td>}
+                      <td className="px-4 py-4 text-gray-600">{new Date(entry.createdAt).toLocaleString("fr-FR")}</td>
+                      <td className="px-4 py-4 text-gray-600">{formatBytes(entry.fileSizeBytes)}</td>
+                      <td className="px-6 py-4 text-right"><div className="flex justify-end gap-2">{entry.previewAvailable && <button type="button" onClick={() => void openPreview(entry.id)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-[#264387] hover:bg-blue-50" title="Consulter sans télécharger"><Eye className="h-4 w-4" />Consulter</button>}{canDeleteHistory ? <button type="button" onClick={() => requestDelete(entry)} className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-red-600 hover:bg-red-50" title="Envoyer vers la corbeille"><Trash2 className="h-4 w-4" />Supprimer</button> : <span className="self-center text-xs text-gray-400">Suppression désactivée</span>}</div></td>
+                    </tr>
+                  ))}
+                </Fragment>
               ))}
             </tbody>
           </table>
         </div>
       </section>
       {preview?.apercu && <ModalApercuExport fileName={preview.entry.fileName} feuilles={preview.apercu} onClose={() => setPreview(null)} />}
-      <ConfirmDialog open={Boolean(confirmation)} title={confirmation?.title ?? "Confirmation"} message={confirmation?.message ?? "Confirmez-vous cette action ?"} confirmLabel={confirmation?.confirmLabel} onCancel={() => setConfirmation(null)} onConfirm={() => { const action = confirmation?.action; setConfirmation(null); if (action) void action(); }} />
+      <ConfirmDialog
+        open={Boolean(confirmation)}
+        title={confirmation?.title ?? "Confirmation"}
+        message={confirmation?.message ?? "Confirmez-vous cette action ?"}
+        confirmLabel={confirmation?.confirmLabel}
+        permanentOption={confirmation?.allowPermanent ? "Supprimer définitivement sans passer par la corbeille" : undefined}
+        permanentChecked={permanentDelete}
+        onPermanentChange={confirmation?.allowPermanent ? setPermanentDelete : undefined}
+        onCancel={() => setConfirmation(null)}
+        onConfirm={() => void executeConfirmation()}
+      />
     </div>
   );
 }
