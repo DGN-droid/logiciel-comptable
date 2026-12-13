@@ -1,4 +1,7 @@
-export function telechargerCSV(nomFichier: string, lignes: string[][]): number {
+import { enregistrerFichierDansDossierLocal } from "@/lib/stockage-local";
+import { memoriserFichierGenere } from "@/lib/fichiers-generes";
+
+export function telechargerCSV(nomFichier: string, lignes: string[][], onFichierGenere?: (fichier: Blob) => void): number {
   const contenu = "\uFEFF" + lignes
     .map((ligne) => ligne.map((cellule) => `"${String(cellule).replaceAll('"', '""')}"`).join(";"))
     .join("\r\n");
@@ -9,5 +12,8 @@ export function telechargerCSV(nomFichier: string, lignes: string[][]): number {
   lien.download = nomFichier;
   lien.click();
   URL.revokeObjectURL(url);
+  memoriserFichierGenere(nomFichier, blob);
+  onFichierGenere?.(blob);
+  void enregistrerFichierDansDossierLocal(blob, nomFichier);
   return blob.size;
 }

@@ -1,20 +1,22 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
+import Link from "next/link";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { calculerHeuresSupSemaine } from "@/lib/calcul-hs/calcul-semaine";
 import { AgentComplet, semaineMock } from "@/lib/donnees-mock";
 import type { AgentData } from "@/lib/donnees-factices";
 import { ResultatSemaine } from "@/lib/calcul-hs/types";
 import { SemainePlanning } from "@/lib/calcul-hs/types";
-import { decouperCreneauJourNuit } from "@/lib/calcul-hs/decoupage-jour-nuit";
-import { ExcelCell, telechargerExcel, telechargerBilanExcel, telechargerBilanExcelBref } from "@/lib/export-excel";
+import { libelleCategorieHeure, libelleOrigineHeure } from "@/lib/calcul-hs/segments";
+import { ExcelCell, telechargerExcel, telechargerBilanExcel, telechargerBilanExcelMensuel } from "@/lib/export-excel";
 import { enregistrerExportHistorique } from "@/lib/historique-exports";
+import { memoriserEntreprisePourFichier } from "@/lib/fichiers-generes";
 import { cleSuiviJour, suiviJourParDefaut } from "@/lib/suivi-heures";
 import KpiCard from "@/components/KpiCard";
 import PanneauDetail from "@/components/PanneauDetail";
 import ModalDetailHeuresAgent from "@/components/ModalDetailHeuresAgent";
-import { Download, CheckCircle2, ChevronDown, Eye, FileSpreadsheet } from "lucide-react";
+import { ArrowRight, Download, CheckCircle2, ChevronDown, Eye, FileSpreadsheet } from "lucide-react";
 
 interface AgentDashboardRow {
   agent: AgentComplet;
@@ -41,6 +43,91 @@ const joursSemaine: Array<keyof AgentDashboardRow["joursHeures"]> = ["lun", "mar
 function dateLocale(dateString: string) {
   const [year, month, day] = dateString.split("-").map(Number);
   return new Date(year, month - 1, day);
+}
+
+function dateLocaleAujourdHuiISO() {
+  const maintenant = new Date();
+  return [
+    String(maintenant.getFullYear()).padStart(4, "0"),
+    String(maintenant.getMonth() + 1).padStart(2, "0"),
+    String(maintenant.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
+function dateHeureLocale() {
+  const maintenant = new Date();
+  const date = dateLocaleAujourdHuiISO();
+  const heure = `${String(maintenant.getHours()).padStart(2, "0")}:${String(maintenant.getMinutes()).padStart(2, "0")}`;
+  return `${date} ${heure}`;
+}
+
+function libelleControle(realise: number, normales: number, heuresSup: number) {
+  const ecart = Number((realise - normales - heuresSup).toFixed(2));
+  return Math.abs(ecart) < 0.01 ? "OK" : `Écart ${ecart.toString().replace(".", ",")} h`;
+}
+
+function ventilerDetailReel(detail: ResultatSemaine["cumulParJour"][number]) {
+  return (detail.segmentsReels ?? []).reduce(
+    (total, segment) => {
+      if (segment.periode === "jour") {
+        total.realiseJour += segment.heures;
+        total.normalJour += segment.heuresNormales;
+        total.hsJour += segment.heuresSupplementaires;
+      } else {
+        total.realiseNuit += segment.heures;
+        total.normalNuit += segment.heuresNormales;
+        total.hsNuit += segment.heuresSupplementaires;
+      }
+      return total;
+    },
+    { realiseJour: 0, realiseNuit: 0, normalJour: 0, normalNuit: 0, hsJour: 0, hsNuit: 0 },
+  );
+}
+
+type BilanExcelData = {
+  feuilleSemaine: ExcelCell[][];
+  feuilleCumul: ExcelCell[][];
+  feuilleAudit: ExcelCell[][];
+  feuilleMensuelle: ExcelCell[][];
+  feuilleBilanHebdomadaire: ExcelCell[][];
+};
+
+type ArchiveCloture = {
+  libelleSemaine: string;
+  dateArchivage: string;
+  bilan: BilanExcelData;
+};
+
+type BilanHebdomadaireArchive = {
+  libelleSemaine: string;
+  dateArchivage: string;
+  lignes: ExcelCell[][];
+};
+
+const CLE_ARCHIVE_CLOTURE = "fipa_bilan_semaine_cloturee";
+const CLE_ARCHIVES_HEBDOMADAIRES = "fipa_bilans_hebdomadaires";
+type NombreSemainesMensuelles = 2 | 3 | 4;
+
+function lireArchivesHebdomadaires() {
+  try {
+    const contenu = window.localStorage.getItem(CLE_ARCHIVES_HEBDOMADAIRES);
+    if (!contenu) return [] as BilanHebdomadaireArchive[];
+    const archives = JSON.parse(contenu) as BilanHebdomadaireArchive[];
+    return Array.isArray(archives) ? archives.filter((archive) => archive?.libelleSemaine && Array.isArray(archive.lignes)) : [];
+  } catch {
+    return [] as BilanHebdomadaireArchive[];
+  }
+}
+
+function construireBilanMensuelDepuisSemaines(semaines: BilanHebdomadaireArchive[]) {
+  const lignes: ExcelCell[][] = [];
+
+  semaines.forEach((semaine, index) => {
+    if (index > 0) lignes.push([]);
+    lignes.push(...semaine.lignes);
+  });
+
+  return lignes;
 }
 
 interface DashboardFilterProps {
@@ -102,6 +189,7 @@ export default function Home() {
     notifier,
     setEntrepriseSelectionneeId,
   } = useDonnees();
+  const peutGererEntreprise = entrepriseSelectionnee?.peutGerer !== false;
   const selectedEntreprise = entrepriseSelectionnee?.nom ?? "";
   const entreprisesDisponibles = entreprises.map((entreprise) => entreprise.nom);
   const setSelectedEntreprise = (nom: string) => {
@@ -112,15 +200,37 @@ export default function Home() {
   const [selectedRegime, setSelectedRegime] = useState("Tous");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [detailModalAgentId, setDetailModalAgentId] = useState<string | null>(null);
+  const [nombreSemainesMensuelles, setNombreSemainesMensuelles] = useState<NombreSemainesMensuelles>(4);
   const [clotureEnAttente, setClotureEnAttente] = useState(false);
   const [semaineCloturee, setSemaineCloturee] = useState(false);
+  const [panneauBilanOuvert, setPanneauBilanOuvert] = useState(false);
   const [bilanSemaine, setBilanSemaine] = useState<string[][] | null>(null);
-  const [bilanExcel, setBilanExcel] = useState<{
-    feuilleSemaine: ExcelCell[][];
-    feuilleCumul: ExcelCell[][];
-    feuilleBrefSemaine: ExcelCell[][];
-  } | null>(null);
+  const [bilanExcel, setBilanExcel] = useState<BilanExcelData | null>(null);
+  const [archiveCloture, setArchiveCloture] = useState<ArchiveCloture | null>(null);
   const planningEstDisponible = dateReference >= semaineMock.dateDebut && dateReference <= semaineMock.dateFin;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const archive = window.localStorage.getItem(CLE_ARCHIVE_CLOTURE);
+        if (!archive) return;
+        const archiveParsee = JSON.parse(archive) as ArchiveCloture;
+        if (archiveParsee.libelleSemaine !== semaineMock.libelle || !archiveParsee.bilan) return;
+        const bilanArchive = {
+          ...archiveParsee.bilan,
+          feuilleMensuelle: archiveParsee.bilan.feuilleMensuelle ?? archiveParsee.bilan.feuilleBilanHebdomadaire ?? [],
+          feuilleBilanHebdomadaire: archiveParsee.bilan.feuilleBilanHebdomadaire ?? archiveParsee.bilan.feuilleMensuelle ?? [],
+        };
+        const archiveNormalisee = { ...archiveParsee, bilan: bilanArchive };
+        setArchiveCloture(archiveNormalisee);
+        setBilanExcel(bilanArchive);
+        setSemaineCloturee(true);
+      } catch {
+        window.localStorage.removeItem(CLE_ARCHIVE_CLOTURE);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   // Calculer les résultats pour tous les agents actifs (ou tous)
   const agentsActifs = useMemo(() => agentsEntreprise.filter((a) => a.statut === "Actif"), [agentsEntreprise]);
@@ -147,32 +257,18 @@ export default function Home() {
 
       const resultat = calculerHeuresSupSemaine(agent, planning, joursFeries, regles, joursFeriesGouvernement);
 
-      // Calculer les heures par jour pour l'affichage dans le tableau
-      const calculHeuresJour = (creneaux: { heureDebut: string; heureFin: string }[]) => {
-        let total = 0;
-        for (const c of creneaux) {
-          const [dh, dm] = c.heureDebut.split(":").map(Number);
-          const [fh, fm] = c.heureFin.split(":").map(Number);
-          const start = dh * 60 + (dm || 0);
-          let end = fh * 60 + (fm || 0);
-          if (end <= start) end += 24 * 60;
-          total += (end - start) / 60;
-        }
-        return Number(total.toFixed(1));
-      };
-
       return {
         agent,
         resultat,
         planning,
         joursHeures: {
-          lun: calculHeuresJour(planning.lun.creneaux),
-          mar: calculHeuresJour(planning.mar.creneaux),
-          mer: calculHeuresJour(planning.mer.creneaux),
-          jeu: calculHeuresJour(planning.jeu.creneaux),
-          ven: calculHeuresJour(planning.ven.creneaux),
-          sam: calculHeuresJour(planning.sam.creneaux),
-          dim: calculHeuresJour(planning.dim.creneaux),
+          lun: resultat.cumulParJour[0]?.heuresJour ?? 0,
+          mar: resultat.cumulParJour[1]?.heuresJour ?? 0,
+          mer: resultat.cumulParJour[2]?.heuresJour ?? 0,
+          jeu: resultat.cumulParJour[3]?.heuresJour ?? 0,
+          ven: resultat.cumulParJour[4]?.heuresJour ?? 0,
+          sam: resultat.cumulParJour[5]?.heuresJour ?? 0,
+          dim: resultat.cumulParJour[6]?.heuresJour ?? 0,
         },
         suivi: joursSemaine.reduce(
           (compteur, jour) => {
@@ -269,6 +365,7 @@ export default function Home() {
 
   const exporterDashboard = () => {
     const fileName = `${libelleSemaine}-decompte.xlsx`;
+    memoriserEntreprisePourFichier(fileName, entrepriseSelectionnee?.id);
     const lignes = [
       ["Agent", "Poste", "Référence hebdomadaire", "Heures réalisées", "Heures supplémentaires"],
       ...agentRowsFiltres.map(({ agent, resultat }) => [
@@ -279,7 +376,8 @@ export default function Home() {
         `${resultat.heuresSupplementairesTotales} h`,
       ]),
     ];
-    const fileSizeBytes = telechargerExcel(fileName, lignes);
+    let fichier: Blob | undefined;
+    const fileSizeBytes = telechargerExcel(fileName, lignes, "Décompte", (blob) => { fichier = blob; });
     void enregistrerExportHistorique({ fileName, exportType: "decompte", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: "Décompte", lignes }] });
   };
 
@@ -335,7 +433,7 @@ export default function Home() {
     ),
   ];
 
-  const construireBilanExcel = (): { feuilleSemaine: ExcelCell[][]; feuilleCumul: ExcelCell[][] } => {
+  const construireBilanExcel = (): { feuilleSemaine: ExcelCell[][]; feuilleCumul: ExcelCell[][]; feuilleAudit: ExcelCell[][] } => {
     const arrondir = (valeur: number) => Number(valeur.toFixed(2));
     const taux = {
       jourOuvreTranche1: regles.tauxJourOuvreTranche1,
@@ -383,6 +481,17 @@ export default function Home() {
 
     const lignesSemaine: ExcelCell[][] = [entetesSemaine];
     const lignesCumul: ExcelCell[][] = [entetesCumul];
+    const lignesAudit: ExcelCell[][] = [[
+      "Agent",
+      "Jour de début du créneau",
+      "Date réelle",
+      "Plage horaire",
+      "Heures HS",
+      "Catégorie",
+      "Origine",
+      "Taux appliqué",
+      "Explication",
+    ]];
     const tauxFinanciers = Array.from(new Set(Object.values(taux)));
     const cumulFinancierParAgent: Array<{
       nom: string;
@@ -391,24 +500,33 @@ export default function Home() {
     }> = [];
 
     agentRows.forEach(({ agent, resultat }) => {
+      resultat.cumulParJour.forEach((detail) => {
+        (detail.segmentsReels ?? [])
+          .filter((segment) => segment.heuresSupplementaires > 0)
+          .forEach((segment) => {
+            lignesAudit.push([
+              agent.nomComplet,
+              detail.date,
+              segment.dateReelle,
+              `${segment.heureDebut} → ${segment.heureFin}`,
+              arrondir(segment.heuresSupplementaires),
+              libelleCategorieHeure(segment.categorie),
+              libelleOrigineHeure(segment.origine),
+              segment.taux ?? "",
+              segment.explication ?? "",
+            ]);
+          });
+      });
+
       const ventilations = resultat.cumulParJour.map((detail) => {
-        const realise = detail.creneaux.reduce(
-          (total, creneau) => {
-            const decoupage = decouperCreneauJourNuit(creneau.heureDebut, creneau.heureFin);
-            return {
-              jour: total.jour + decoupage.heuresJour,
-              nuit: total.nuit + decoupage.heuresNuit,
-            };
-          },
-          { jour: 0, nuit: 0 },
-        );
-        const hsJour = detail.repartitionHeuresSupplementaires.jourOuvre + detail.repartitionHeuresSupplementaires.jourFerie;
-        const hsNuit = detail.repartitionHeuresSupplementaires.nuitOuvre + detail.repartitionHeuresSupplementaires.nuitFerie;
+        const realise = ventilerDetailReel(detail);
         return {
-          realiseJour: arrondir(realise.jour),
-          realiseNuit: arrondir(realise.nuit),
-          normalJour: arrondir(Math.max(0, realise.jour - hsJour)),
-          normalNuit: arrondir(Math.max(0, realise.nuit - hsNuit)),
+          realiseJour: arrondir(realise.realiseJour),
+          realiseNuit: arrondir(realise.realiseNuit),
+          normalJour: arrondir(realise.normalJour),
+          normalNuit: arrondir(realise.normalNuit),
+          hsJour: arrondir(realise.hsJour),
+          hsNuit: arrondir(realise.hsNuit),
         };
       });
 
@@ -437,7 +555,7 @@ export default function Home() {
           hsJourFerie,
           0,
           "",
-          arrondir(totalJour - normalJour - totalHsJour),
+          libelleControle(totalJour, normalJour, totalHsJour),
         ],
         [
           `${agent.nomComplet} (Nuit)`,
@@ -451,13 +569,13 @@ export default function Home() {
           0,
           hsNuitFerie,
           "",
-          arrondir(totalNuit - normalNuit - totalHsNuit),
+          libelleControle(totalNuit, normalNuit, totalHsNuit),
         ],
       );
 
       lignesCumul.push(
-        [agent.nomComplet, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, totalHsJour, 0],
-        [`${agent.nomComplet} (Nuit)`, 0, 0, hsNuitOuvre, 0, hsNuitFerie, totalHsNuit, 0],
+        [agent.nomComplet, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, totalHsJour, libelleControle(totalHsJour, hsJourOuvreTranche1 + hsJourOuvreTranche2 + hsJourFerie, 0)],
+        [`${agent.nomComplet} (Nuit)`, 0, 0, hsNuitOuvre, 0, hsNuitFerie, totalHsNuit, libelleControle(totalHsNuit, hsNuitOuvre + hsNuitFerie, 0)],
       );
 
       // Cette synthèse regroupe uniquement les heures portant le même taux.
@@ -510,10 +628,10 @@ export default function Home() {
       "Les heures ayant le même taux sont cumulées ici pour la synthèse financière. Le détail par catégorie reste conservé séparément afin de distinguer leur origine (par exemple : nuit ouvrée à 50 % et jour dimanche/férié à 50 %).",
     ]);
 
-    return { feuilleSemaine: lignesSemaine, feuilleCumul: lignesCumul };
+    return { feuilleSemaine: lignesSemaine, feuilleCumul: lignesCumul, feuilleAudit: lignesAudit };
   };
 
-  const construireBilanBrefExcel = (): ExcelCell[][] => {
+  const construireBilanHebdomadaireExcel = (): ExcelCell[][] => {
     const arrondir = (valeur: number) => Number(valeur.toFixed(2));
     const taux = {
       jourOuvreTranche1: regles.tauxJourOuvreTranche1,
@@ -523,7 +641,7 @@ export default function Home() {
       nuitFerie: regles.tauxNuitFerie,
     };
 
-    const libelleDateBref = (date: string, fallback: string) => {
+    const libelleDateMensuel = (date: string, fallback: string) => {
       if (!date) return fallback.toUpperCase();
       const libelle = dateLocale(date).toLocaleDateString("fr-FR", {
         weekday: "long",
@@ -536,7 +654,7 @@ export default function Home() {
 
     const entetesSemaine: ExcelCell[] = [
       "Horaire",
-      ...joursSemaine.map((jour) => libelleDateBref(agentRows[0]?.planning[jour].date ?? "", jour)),
+      ...joursSemaine.map((jour) => libelleDateMensuel(agentRows[0]?.planning[jour].date ?? "", jour)),
       "TOTAL HEURES REELLES",
       "Nombre d'heures réglementaires",
       "Total HS",
@@ -568,24 +686,15 @@ export default function Home() {
 
     agentRows.forEach(({ agent, resultat }) => {
       const ventilations = resultat.cumulParJour.map((detail) => {
-        const realise = detail.creneaux.reduce(
-          (total, creneau) => {
-            const decoupage = decouperCreneauJourNuit(creneau.heureDebut, creneau.heureFin);
-            return {
-              jour: total.jour + decoupage.heuresJour,
-              nuit: total.nuit + decoupage.heuresNuit,
-            };
-          },
-          { jour: 0, nuit: 0 },
-        );
+        const realise = ventilerDetailReel(detail);
         const hsJourOuvre = detail.heuresSupJourOuvreTranche1 + detail.heuresSupJourOuvreTranche2;
         const hsJour = hsJourOuvre + detail.repartitionHeuresSupplementaires.jourFerie;
         const hsNuit = detail.repartitionHeuresSupplementaires.nuitOuvre + detail.repartitionHeuresSupplementaires.nuitFerie;
         return {
-          realiseJour: arrondir(realise.jour),
-          realiseNuit: arrondir(realise.nuit),
-          normalJour: arrondir(Math.max(0, realise.jour - hsJour)),
-          normalNuit: arrondir(Math.max(0, realise.nuit - hsNuit)),
+          realiseJour: arrondir(realise.realiseJour),
+          realiseNuit: arrondir(realise.realiseNuit),
+          normalJour: arrondir(realise.normalJour),
+          normalNuit: arrondir(realise.normalNuit),
           hsJourOuvreTranche1: arrondir(detail.heuresSupJourOuvreTranche1),
           hsJourOuvreTranche2: arrondir(detail.heuresSupJourOuvreTranche2),
           hsNuitOuvre: arrondir(detail.repartitionHeuresSupplementaires.nuitOuvre),
@@ -609,12 +718,12 @@ export default function Home() {
       const totalHsNuit = arrondir(hsNuitOuvre + hsNuitFerie);
 
       lignesSemaine.push(
-        [agent.nomComplet, ...ventilations.map((ventilation) => ventilation.realiseJour), totalJour, normalJour, totalHsJour, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, "", 0],
-        [`${agent.nomComplet} (Nuit)`, ...ventilations.map((ventilation) => ventilation.realiseNuit), totalNuit, normalNuit, totalHsNuit, 0, 0, hsNuitOuvre, 0, hsNuitFerie, "", 0],
+        [agent.nomComplet, ...ventilations.map((ventilation) => ventilation.realiseJour), totalJour, normalJour, totalHsJour, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, "", libelleControle(totalJour, normalJour, totalHsJour)],
+        [`${agent.nomComplet} (Nuit)`, ...ventilations.map((ventilation) => ventilation.realiseNuit), totalNuit, normalNuit, totalHsNuit, 0, 0, hsNuitOuvre, 0, hsNuitFerie, "", libelleControle(totalNuit, normalNuit, totalHsNuit)],
       );
       lignesCumul.push(
-        [agent.nomComplet, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, "", totalHsJour, 0],
-        [`${agent.nomComplet} (Nuit)`, 0, 0, hsNuitOuvre, 0, hsNuitFerie, "", totalHsNuit, 0],
+        [agent.nomComplet, hsJourOuvreTranche1, hsJourOuvreTranche2, 0, hsJourFerie, 0, "", totalHsJour, libelleControle(totalHsJour, hsJourOuvreTranche1 + hsJourOuvreTranche2 + hsJourFerie, 0)],
+        [`${agent.nomComplet} (Nuit)`, 0, 0, hsNuitOuvre, 0, hsNuitFerie, "", totalHsNuit, libelleControle(totalHsNuit, hsNuitOuvre + hsNuitFerie, 0)],
       );
 
       ventilations.forEach((ventilation, index) => {
@@ -638,47 +747,82 @@ export default function Home() {
       "",
       "",
       "",
-      0,
+      libelleControle(totalHeuresReelles, totalHeuresReglementaires, totalHeuresSup),
     ]);
-    lignesCumul.push(["TOTAL GENERAL", "", "", "", "", "", "", arrondir(totalGeneral), 0]);
+    lignesCumul.push(["TOTAL GENERAL", "", "", "", "", "", "", arrondir(totalGeneral), libelleControle(totalGeneral, totalGeneral, 0)]);
     lignesCumul.push([]);
     lignesCumul.push([
       "POINT DE VIGILANCE",
       "Le détail jour/nuit reste séparé. Les heures portant le même taux peuvent être additionnées pour la synthèse financière, mais leur origine reste identifiable dans les lignes jour et nuit.",
     ]);
 
-    // Le bilan bref correspond uniquement à la feuille « Cumul HS » du modèle
-    // client : aucune colonne de lundi à dimanche n'y est exportée.
+    // Cette feuille hebdomadaire conserve uniquement la structure « Cumul HS » du modèle du cabinet.
     return lignesCumul;
   };
 
   const preparerCloture = () => {
     if (semaineCloturee || clotureEnAttente) return;
     const bilanDetaille = construireBilanExcel();
-    const bilanBref = construireBilanBrefExcel();
+    const bilanHebdomadaire = construireBilanHebdomadaireExcel();
+    const archivesExistantes = lireArchivesHebdomadaires().filter((archive) => archive.libelleSemaine !== libelleSemaine);
+    const archivesPourPeriode = [
+      ...archivesExistantes,
+      { libelleSemaine, dateArchivage: dateHeureLocale(), lignes: bilanHebdomadaire },
+    ].slice(-nombreSemainesMensuelles);
     setBilanExcel({
       feuilleSemaine: bilanDetaille.feuilleSemaine,
       feuilleCumul: bilanDetaille.feuilleCumul,
-      feuilleBrefSemaine: bilanBref,
+      feuilleAudit: bilanDetaille.feuilleAudit,
+      feuilleMensuelle: construireBilanMensuelDepuisSemaines(archivesPourPeriode),
+      feuilleBilanHebdomadaire: bilanHebdomadaire,
     });
     setClotureEnAttente(true);
+    setPanneauBilanOuvert(true);
   };
 
-  const genererBilanEtNettoyer = (format: "detaille" | "bref") => {
+  const genererBilanEtNettoyer = (format: "detaille" | "mensuel") => {
     if (!bilanExcel) return;
     if (format === "detaille") {
       const fileName = `LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`;
-      const fileSizeBytes = telechargerBilanExcel(fileName, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine);
+      memoriserEntreprisePourFichier(fileName, entrepriseSelectionnee?.id);
+      const fileSizeBytes = telechargerBilanExcel(fileName, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine, bilanExcel.feuilleAudit);
       void enregistrerExportHistorique({ fileName, exportType: "bilan-detaille", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: `Décompte ${libelleSemaine}`, lignes: bilanExcel.feuilleSemaine }, { nom: `Cumul HS ${libelleSemaine}`, lignes: bilanExcel.feuilleCumul }] });
     } else {
-      const fileName = `LaFIPA-${libelleSemaine}-bilan-bref.xlsx`;
-      const fileSizeBytes = telechargerBilanExcelBref(fileName, bilanExcel.feuilleBrefSemaine, libelleSemaine);
-      void enregistrerExportHistorique({ fileName, exportType: "bilan-bref", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: `Cumul HS ${libelleSemaine}`, lignes: bilanExcel.feuilleBrefSemaine }] });
+      const fileName = `LaFIPA-${libelleSemaine}-bilan-mensuel.xlsx`;
+      memoriserEntreprisePourFichier(fileName, entrepriseSelectionnee?.id);
+      const fileSizeBytes = telechargerBilanExcelMensuel(fileName, bilanExcel.feuilleMensuelle, libelleSemaine);
+      void enregistrerExportHistorique({ fileName, exportType: "bilan-mensuel", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: `Bilan mensuel ${libelleSemaine}`, lignes: bilanExcel.feuilleMensuelle }] });
+    }
+    const archivesHebdomadaires = [
+      ...lireArchivesHebdomadaires().filter((archive) => archive.libelleSemaine !== libelleSemaine),
+      { libelleSemaine, dateArchivage: dateHeureLocale(), lignes: bilanExcel.feuilleBilanHebdomadaire },
+    ];
+    const archive: ArchiveCloture = {
+      libelleSemaine,
+      dateArchivage: dateHeureLocale(),
+      bilan: bilanExcel,
+    };
+    try {
+      window.localStorage.setItem(CLE_ARCHIVE_CLOTURE, JSON.stringify(archive));
+      window.localStorage.setItem(CLE_ARCHIVES_HEBDOMADAIRES, JSON.stringify(archivesHebdomadaires));
+      setArchiveCloture(archive);
+    } catch {
+      notifier("Le bilan a été généré, mais son archivage local n’est pas disponible.", "warning");
     }
     reinitialiserSemaine(semaineMock.dateDebut, semaineMock.dateFin);
     setClotureEnAttente(false);
     setSemaineCloturee(true);
-    notifier(`Bilan de ${libelleSemaine} généré et semaine nettoyée.`);
+    setPanneauBilanOuvert(false);
+    notifier(`Bilan de ${libelleSemaine} généré, archivé et semaine nettoyée.`);
+  };
+
+  const restaurerArchiveCloture = () => {
+    if (!archiveCloture) return;
+    setBilanExcel(archiveCloture.bilan);
+    setClotureEnAttente(false);
+    setSemaineCloturee(true);
+    setPanneauBilanOuvert(false);
+    notifier(`Archive de ${archiveCloture.libelleSemaine} restaurée.`);
   };
 
   // Adapter le ResultatSemaine au format attendu par PanneauDetail
@@ -714,7 +858,7 @@ export default function Home() {
         tauxNuitFerie: regles.tauxNuitFerie,
       },
       tracabilite: {
-        genereLe: new Date().toISOString().replace("T", " ").substring(0, 16),
+        genereLe: dateHeureLocale(),
         importPlanning: `${libelleSemaine}.xlsx`,
         regleAppliquee: `Seuil hebdomadaire ${resultat.seuilReglementaire} h`,
       },
@@ -732,8 +876,26 @@ export default function Home() {
           <p className="mt-1 text-sm text-gray-600 font-medium">
             Suivi des heures supplémentaires · {selectedEntreprise} — date de référence : {libelleDateReference}
           </p>
+          {entrepriseSelectionnee?.createurNom && (
+            <p className="mt-1 text-xs text-gray-500">
+              Entreprise créée par : {entrepriseSelectionnee.createurNom}
+              {entrepriseSelectionnee.utilisateurAssigneNom ? ` · Responsable : ${entrepriseSelectionnee.utilisateurAssigneNom}` : ""}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-3">
+          <label className="hidden items-center gap-2 rounded-[16px] border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-600 shadow-sm lg:flex">
+            <span>Période mensuelle :</span>
+            <select
+              value={nombreSemainesMensuelles}
+              onChange={(event) => setNombreSemainesMensuelles(Number(event.target.value) as NombreSemainesMensuelles)}
+              className="bg-transparent font-semibold text-gray-900 focus:outline-none"
+            >
+              <option value={2}>2 semaines</option>
+              <option value={3}>3 semaines</option>
+              <option value={4}>4 semaines</option>
+            </select>
+          </label>
           <button
             type="button"
             onClick={exporterDashboard}
@@ -742,7 +904,7 @@ export default function Home() {
             <Download className="w-4 h-4 text-gray-500" />
             Exporter Excel
           </button>
-          <button
+          {peutGererEntreprise && <button
             type="button"
             onClick={preparerCloture}
             disabled={semaineCloturee || clotureEnAttente}
@@ -750,7 +912,7 @@ export default function Home() {
           >
             <CheckCircle2 className="w-4 h-4 text-white" />
             {semaineCloturee ? "Semaine clôturée" : "Clôturer la semaine"}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -760,11 +922,12 @@ export default function Home() {
             <FileSpreadsheet className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
             <div>
               <p className="text-sm font-semibold">Le bilan de {libelleSemaine} est prêt.</p>
-              <p className="mt-1 text-xs">Deux formats sont disponibles : le bilan détaillé et le bilan bref conforme au modèle du cabinet. Le premier téléchargement archive les fichiers puis réinitialise la semaine ; les agents, horaires habituels, paramètres et règles sont conservés.</p>
+              <p className="mt-1 text-xs">Deux formats sont disponibles : le bilan détaillé et le bilan mensuel conforme au modèle du cabinet, construit semaine par semaine. Le premier téléchargement archive les fichiers puis réinitialise la semaine ; les agents, horaires habituels, paramètres et règles sont conservés.</p>
             </div>
           </div>
           <button
             type="button"
+            hidden={!panneauBilanOuvert}
             onClick={() => genererBilanEtNettoyer("detaille")}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] bg-[#1c6943] px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:-translate-y-0.5 hover:bg-[#155435] hover:shadow-md"
           >
@@ -773,11 +936,15 @@ export default function Home() {
           </button>
           <button
             type="button"
-            onClick={() => genererBilanEtNettoyer("bref")}
+            hidden={!panneauBilanOuvert}
+            onClick={() => genererBilanEtNettoyer("mensuel")}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-[#1c6943] bg-white px-4 py-2.5 text-sm font-semibold text-[#1c6943] shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-50 hover:shadow-md"
           >
             <Download className="h-4 w-4" />
-            Bilan bref
+            Bilan mensuel
+          </button>
+          <button type="button" onClick={() => setPanneauBilanOuvert((ouvert) => !ouvert)} className="inline-flex shrink-0 items-center justify-center rounded-[16px] border border-amber-300 bg-white px-3 py-2.5 text-xs font-semibold text-amber-900 transition hover:bg-amber-100" aria-expanded={panneauBilanOuvert}>
+            {panneauBilanOuvert ? "Masquer les options" : "Afficher les options"}
           </button>
         </div>
       )}
@@ -789,13 +956,26 @@ export default function Home() {
             <div>
               <p className="text-sm font-semibold">{libelleSemaine} clôturée et bilan généré.</p>
               <p className="mt-1 text-xs">Les données hebdomadaires ont été nettoyées. Les deux formats restent téléchargeables ; les agents, horaires habituels, configurations de paie et règles sont conservés.</p>
+              {archiveCloture && <p className="mt-1 text-[11px] text-emerald-800">Copie conservée localement le {archiveCloture.dateArchivage}.</p>}
             </div>
           </div>
+          {archiveCloture && (
+            <button
+              type="button"
+            hidden={!panneauBilanOuvert}
+              onClick={restaurerArchiveCloture}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
+            >
+              Restaurer l’archive
+            </button>
+          )}
           <button
             type="button"
+            hidden={!panneauBilanOuvert}
             onClick={() => {
               const fileName = `LaFIPA-${libelleSemaine}-bilan-detaille.xlsx`;
-              const fileSizeBytes = telechargerBilanExcel(fileName, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine);
+              memoriserEntreprisePourFichier(fileName, entrepriseSelectionnee?.id);
+              const fileSizeBytes = telechargerBilanExcel(fileName, bilanExcel.feuilleSemaine, bilanExcel.feuilleCumul, libelleSemaine, bilanExcel.feuilleAudit);
               void enregistrerExportHistorique({ fileName, exportType: "bilan-detaille", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: `Décompte ${libelleSemaine}`, lignes: bilanExcel.feuilleSemaine }, { nom: `Cumul HS ${libelleSemaine}`, lignes: bilanExcel.feuilleCumul }] });
             }}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
@@ -805,15 +985,20 @@ export default function Home() {
           </button>
           <button
             type="button"
+            hidden={!panneauBilanOuvert}
             onClick={() => {
-              const fileName = `LaFIPA-${libelleSemaine}-bilan-bref.xlsx`;
-              const fileSizeBytes = telechargerBilanExcelBref(fileName, bilanExcel.feuilleBrefSemaine, libelleSemaine);
-              void enregistrerExportHistorique({ fileName, exportType: "bilan-bref", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: `Cumul HS ${libelleSemaine}`, lignes: bilanExcel.feuilleBrefSemaine }] });
+              const fileName = `LaFIPA-${libelleSemaine}-bilan-mensuel.xlsx`;
+              memoriserEntreprisePourFichier(fileName, entrepriseSelectionnee?.id);
+              const fileSizeBytes = telechargerBilanExcelMensuel(fileName, bilanExcel.feuilleMensuelle, libelleSemaine);
+              void enregistrerExportHistorique({ fileName, exportType: "bilan-mensuel", periodLabel: libelleSemaine, fileSizeBytes, apercu: [{ nom: `Bilan mensuel ${libelleSemaine}`, lignes: bilanExcel.feuilleMensuelle }] });
             }}
             className="inline-flex shrink-0 items-center justify-center gap-2 rounded-[16px] border border-emerald-300 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 shadow-sm transition-all hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md"
           >
             <Download className="h-4 w-4" />
-            Bilan bref
+            Bilan mensuel
+          </button>
+          <button type="button" onClick={() => setPanneauBilanOuvert((ouvert) => !ouvert)} className="inline-flex shrink-0 items-center justify-center rounded-[16px] border border-emerald-300 bg-white px-3 py-2.5 text-xs font-semibold text-emerald-900 transition hover:bg-emerald-100" aria-expanded={panneauBilanOuvert}>
+            {panneauBilanOuvert ? "Masquer les options" : "Afficher les options"}
           </button>
         </div>
       )}
@@ -849,12 +1034,42 @@ export default function Home() {
         <DashboardFilter label="Entreprise" value={selectedEntreprise} options={entreprisesDisponibles} onChange={setSelectedEntreprise} />
         <label className="flex items-center gap-2 bg-gray-50 px-3 py-2 rounded-[18px] border border-gray-200 text-gray-700 transition-all duration-200 hover:-translate-y-0.5 hover:bg-white hover:border-[#264387]/40 hover:shadow-md">
           <span className="text-xs text-gray-500 font-medium">Date :</span>
-          <input type="date" value={dateReference} max={new Date().toISOString().slice(0, 10)} onChange={(event) => setDateReference(event.target.value)} className="font-semibold text-gray-900 bg-transparent focus:outline-none cursor-pointer" />
+          <input type="date" value={dateReference} max={dateLocaleAujourdHuiISO()} onChange={(event) => setDateReference(event.target.value)} className="font-semibold text-gray-900 bg-transparent focus:outline-none cursor-pointer" />
         </label>
         <DashboardFilter label="Service" value={selectedService} options={servicesDisponibles} onChange={setSelectedService} />
         <DashboardFilter label="Régime" value={selectedRegime} options={regimesDisponibles} onChange={setSelectedRegime} />
         <p className="w-full text-xs text-gray-500 mt-1">La semaine est déterminée automatiquement à partir de la date sélectionnée.</p>
       </div>
+
+      {entrepriseSelectionnee && (
+        <div className={`fipa-card-enter rounded-[24px] border px-5 py-4 text-sm shadow-sm ${
+          entrepriseSelectionnee.niveauAcces === "gestion"
+            ? "border-emerald-100 bg-emerald-50/70 text-[#1c6943]"
+            : entrepriseSelectionnee.niveauAcces === "consultation"
+              ? "border-indigo-100 bg-indigo-50/70 text-[#264387]"
+              : "border-blue-100 bg-blue-50/70 text-[#264387]"
+        }`}>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="font-semibold">
+                {entrepriseSelectionnee.niveauAcces === "gestion" ? "Gestion de l’entreprise" : entrepriseSelectionnee.niveauAcces === "consultation" ? "Consultation de l’entreprise" : "Aperçu de l’entreprise"}
+              </p>
+              <p className="mt-1">
+                {entrepriseSelectionnee.niveauAcces === "gestion"
+                  ? "Vous pouvez gérer les agents, les plannings, le calendrier et les paramètres de cette entreprise."
+                  : entrepriseSelectionnee.niveauAcces === "consultation"
+                    ? "Vous pouvez consulter les agents et les données détaillées, mais aucune modification n’est autorisée."
+                    : "Vous pouvez voir son existence, son créateur et son responsable. Les noms des agents et les données détaillées sont réservés aux niveaux supérieurs."
+                }
+              </p>
+            </div>
+            <Link href="/agents" onClick={() => window.dispatchEvent(new Event("fipa:navigation"))} className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-2xl px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md ${entrepriseSelectionnee.niveauAcces === "gestion" ? "bg-[#1c6943] hover:bg-[#155435]" : "bg-[#264387] hover:bg-[#1d356d]"}`}>
+              {entrepriseSelectionnee.niveauAcces === "gestion" ? "Gérer l’entreprise" : "Ouvrir la section Agents"}
+              <ArrowRight className="h-4 w-4" />
+            </Link>
+          </div>
+        </div>
+      )}
 
       {!planningEstDisponible && (
         <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-sm text-amber-900">

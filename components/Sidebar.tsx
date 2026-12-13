@@ -3,9 +3,11 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type ComponentType } from "react";
+import { useState, type ComponentType } from "react";
 import {
+  ArrowDownUp,
   BarChart3,
+  Building2,
   Calendar,
   CalendarDays,
   ChevronLeft,
@@ -18,17 +20,22 @@ import {
   Monitor,
   Sliders,
   Sun,
+  Settings,
   Users,
-  UserCog,
+  UsersRound,
   Wallet,
 } from "lucide-react";
 import { useTheme, type ThemeMode } from "@/contexts/ThemeContext";
 import { authClient } from "@/lib/auth/client";
+import { useUserAccess } from "@/lib/auth/use-user-access";
+import type { AdminPermission } from "@/lib/auth/permissions";
 
 interface NavItem {
   label: string;
   href: string;
   icon: ComponentType<{ className?: string; strokeWidth?: number }>;
+  adminPermission?: AdminPermission;
+  primaryOnly?: boolean;
 }
 
 interface NavSection {
@@ -45,6 +52,7 @@ const navSections: NavSection[] = [
       { label: "Agents", href: "/agents", icon: Users },
       { label: "Plannings", href: "/plannings", icon: CalendarDays },
       { label: "Historique", href: "/historique", icon: History },
+      { label: "Import / Export", href: "/import-export", icon: ArrowDownUp },
     ],
   },
   {
@@ -62,9 +70,13 @@ const adminNavSections: NavSection[] = [
   {
     title: "GESTION",
     items: [
-      { label: "Administration", href: "/administration", icon: UserCog },
-      { label: "Historique des fichiers", href: "/historique", icon: History },
-      { label: "Règles de majoration", href: "/regles-majoration", icon: Sliders },
+      { label: "Administration", href: "/administration", icon: LayoutDashboard, adminPermission: "dashboard" },
+      { label: "Entreprises", href: "/administration/entreprises", icon: Building2, adminPermission: "companies_view" },
+      { label: "Utilisateurs", href: "/administration/utilisateurs", icon: UsersRound, adminPermission: "users_view" },
+      { label: "Paramètres administrateur", href: "/administration/parametres", icon: Settings, primaryOnly: true },
+      { label: "Historique de toute la plateforme", href: "/historique", icon: History, adminPermission: "history_all" },
+      { label: "Import / Export", href: "/import-export", icon: ArrowDownUp, adminPermission: "companies_view" },
+      { label: "Règles de majoration", href: "/regles-majoration", icon: Sliders, primaryOnly: true },
     ],
   },
 ];
@@ -88,42 +100,29 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
   const { themeMode, setThemeMode } = useTheme();
-  const [profile, setProfile] = useState<{
-    name: string | null;
-    email: string | null;
-    role: "admin" | "user" | null;
-  }>({ name: null, email: null, role: null });
-  const [profileLoaded, setProfileLoaded] = useState(false);
+  const { role, user, isPrimaryAdmin, hasAdminPermission, isLoading: accessLoading, refreshAccess } = useUserAccess();
   const [profileOpen, setProfileOpen] = useState(false);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    fetch("/api/access/me")
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload) => {
-        if (!cancelled && payload) {
-          setProfile({
-            name: payload.user?.name ?? null,
-            email: payload.user?.email ?? null,
-            role: payload.access?.role ?? null,
-          });
-        }
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setProfileLoaded(true);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const displayName = profile.name || profile.email?.split("@")[0] || "Utilisateur";
-  const roleLabel = profile.role === "admin" ? "Administrateur" : "Utilisateur";
-  const isAdmin = profile.role === "admin";
-  const visibleNavSections = !profileLoaded ? [] : isAdmin ? adminNavSections : navSections;
+  const displayName = user?.name || user?.email?.split("@")[0] || "Utilisateur";
+  const isAdmin = role === "admin";
+  const isDelegatedAdmin = isAdmin && !isPrimaryAdmin;
+  const roleLabel = isPrimaryAdmin ? "Administrateur" : isDelegatedAdmin ? "Utilisateur · droits administratifs" : "Utilisateur";
+  const delegatedAdminSections = adminNavSections
+    .map((section) => ({
+      ...section,
+      title: "DROITS ADMINISTRATIFS ACCORDÉS",
+      items: section.items.filter((item) => item.href !== "/import-export" && !item.primaryOnly && (!item.adminPermission || hasAdminPermission(item.adminPermission))),
+    }))
+    .filter((section) => section.items.length > 0);
+  const visibleNavSections = accessLoading
+    ? []
+    : isPrimaryAdmin
+      ? adminNavSections
+        .map((section) => ({ ...section, items: section.items.filter((item) => (!item.adminPermission || hasAdminPermission(item.adminPermission)) && (!item.primaryOnly || isPrimaryAdmin)) }))
+        .filter((section) => section.items.length > 0)
+      : isAdmin
+        ? [...navSections, ...delegatedAdminSections]
+        : navSections;
   const initials = displayName
     .trim()
     .split(/\s+/)
@@ -135,8 +134,13 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
   async function handleSignOut() {
     setProfileOpen(false);
     await authClient.signOut();
+    await refreshAccess();
     router.replace("/auth/sign-in");
     router.refresh();
+  }
+
+  function handleNavigation() {
+    window.dispatchEvent(new Event("fipa:navigation"));
   }
 
   return (
@@ -188,7 +192,7 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
               />
             </div>
             <div className="overflow-hidden whitespace-nowrap">
-              <h1 className="text-sm font-bold leading-tight tracking-[0.16em]">{isAdmin ? "ADMIN" : "LA FIPA"}</h1>
+              <h1 className="text-sm font-bold leading-tight tracking-[0.16em]">{isPrimaryAdmin ? "ADMIN" : "LA FIPA"}</h1>
               <p className="truncate text-[10px] font-medium uppercase tracking-wider text-emerald-100">
                 Heures supplémentaires
               </p>
@@ -226,6 +230,7 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                   <Link
                     key={item.href}
                     href={item.href}
+                    onClick={handleNavigation}
                     title={isCollapsed ? item.label : undefined}
                     aria-current={isActive ? "page" : undefined}
                     className={`group relative flex min-h-10 items-center gap-3 rounded-2xl px-3 py-2 text-[13px] font-medium transition-all duration-200 ${
@@ -236,7 +241,7 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
                   >
                     <Icon
                       strokeWidth={isActive ? 2.3 : 1.9}
-                      className={`h-[21px] w-[21px] shrink-0 transition-transform duration-200 group-hover:scale-110 ${
+                      className={`h-[18px] w-[18px] shrink-0 transition-transform duration-200 group-hover:scale-110 ${
                         isActive ? "text-emerald-50" : "text-emerald-200/90"
                       }`}
                     />
@@ -249,41 +254,31 @@ export default function Sidebar({ isCollapsed, onToggle }: SidebarProps) {
         ))}
       </div>
 
-      <div className={`relative z-10 shrink-0 px-3 pb-3 ${isCollapsed ? "flex justify-center" : ""}`}>
-        <div
-          className={`rounded-2xl border border-white/10 bg-black/10 p-1 shadow-inner ${
-            isCollapsed ? "flex flex-col gap-0.5" : "grid grid-cols-3 gap-0.5"
-          }`}
-          aria-label="Choisir le thème"
-        >
-          {themeOptions.map(({ mode, label, icon: Icon }) => (
-            <button
-              key={mode}
-              type="button"
-              onClick={() => setThemeMode(mode)}
-              title={isCollapsed ? label : undefined}
-              aria-label={`Thème ${label}`}
-              aria-pressed={themeMode === mode}
-              className={`flex items-center justify-center gap-1 rounded-lg px-1.5 py-1.5 text-[11px] font-medium transition-all duration-200 hover:-translate-y-0.5 hover:shadow-sm ${
-                themeMode === mode
-                  ? "bg-white text-[#155435] shadow-md"
-                  : "text-emerald-100 hover:bg-white/15 hover:text-white"
-              } ${isCollapsed ? "h-8 w-8 px-0" : "min-w-0"}`}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              {!isCollapsed && <span className="truncate">{label}</span>}
-            </button>
-          ))}
-        </div>
-      </div>
-
       <div className={`relative z-10 shrink-0 border-t border-white/10 bg-black/10 p-3 ${isCollapsed ? "flex justify-center" : ""}`}>
         {profileOpen && (
           <div className={`absolute z-50 rounded-2xl border border-white/15 bg-[#123f2b] p-3 shadow-2xl ring-1 ring-black/10 ${isCollapsed ? "bottom-2 left-full ml-3 w-60" : "bottom-full right-3 mb-2 w-64"}`}>
             <div className="border-b border-white/10 px-2 pb-3">
               <p className="truncate text-sm font-bold text-white">{displayName}</p>
-              {profile.email && <p className="mt-1 truncate text-[11px] text-emerald-200">{profile.email}</p>}
+              {user?.email && <p className="mt-1 truncate text-[11px] text-emerald-200">{user.email}</p>}
               <span className="mt-2 inline-flex rounded-full bg-white/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-100">{roleLabel}</span>
+            </div>
+            <div className="mt-3 border-b border-white/10 px-2 pb-3" aria-label="Choisir le thème">
+              <p className="mb-2 text-[10px] font-bold uppercase tracking-[0.14em] text-emerald-200/80">Thème</p>
+              <div className="grid grid-cols-3 gap-1 rounded-xl bg-black/10 p-1">
+                {themeOptions.map(({ mode, label, icon: Icon }) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setThemeMode(mode)}
+                    title={label}
+                    aria-label={`Thème ${label}`}
+                    aria-pressed={themeMode === mode}
+                    className={`flex min-w-0 items-center justify-center rounded-lg px-1 py-2 text-[10px] font-semibold transition ${themeMode === mode ? "bg-white text-[#155435] shadow-sm" : "text-emerald-100 hover:bg-white/15 hover:text-white"}`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
             </div>
             <button
               type="button"

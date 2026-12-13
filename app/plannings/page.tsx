@@ -8,7 +8,7 @@ import { JourSemaine, SemainePlanning, CreneauTravail } from "@/lib/calcul-hs/ty
 import { decouperCreneauJourNuit, timeToMinutes } from "@/lib/calcul-hs/decoupage-jour-nuit";
 import ModalEditCellule from "@/components/ModalEditCellule";
 import ModalImportPlanning from "@/components/ModalImportPlanning";
-import { Upload, Plus, ChevronDown, Info, CheckCircle2, CircleDashed, Clock3, UserX } from "lucide-react";
+import { Upload, Plus, ChevronDown, Info, CheckCircle2, CircleDashed, UserX } from "lucide-react";
 import { cleSuiviJour, suiviJourParDefaut, SuiviJour, StatutSuiviJour } from "@/lib/suivi-heures";
 
 const joursCles = [
@@ -23,14 +23,14 @@ const joursCles = [
 
 const statutLibelles: Record<StatutSuiviJour, string> = {
   a_renseigner: "À contrôler",
-  en_cours: "En cours",
+  en_cours: "À contrôler",
   valide: "Validée",
   absent: "Absent",
 };
 
 const statutClasses: Record<StatutSuiviJour, string> = {
   a_renseigner: "bg-amber-50 text-amber-700 border-amber-200",
-  en_cours: "bg-blue-50 text-blue-700 border-blue-200",
+  en_cours: "bg-amber-50 text-amber-700 border-amber-200",
   valide: "bg-emerald-50 text-emerald-700 border-emerald-200",
   absent: "bg-red-50 text-red-700 border-red-200",
 };
@@ -75,6 +75,8 @@ interface PlanningAgentDisplay {
 
 export default function PlanningsPage() {
   const { agentsEntreprise, plannings, modifierPlanningAgent, suivisJours, modifierSuiviJour, notifier, entrepriseSelectionnee } = useDonnees();
+  const peutGererEntreprise = entrepriseSelectionnee?.peutGerer !== false;
+  const peutVoirDetailsEntreprise = entrepriseSelectionnee?.peutVoirDetails !== false;
   const [selectedAgentFilter, setSelectedAgentFilter] = useState("Tous");
   const [selectedWeek, setSelectedWeek] = useState(semaineMock.libelle);
   
@@ -212,7 +214,6 @@ export default function PlanningsPage() {
     joursCles.map((jour) => obtenirSuivi(agent.id, agent.jours[jour.key].date)),
   );
   const nombreJoursValides = suiviVisible.filter((suivi) => suivi.statut === "valide").length;
-  const nombreJoursEnCours = suiviVisible.filter((suivi) => suivi.statut === "en_cours").length;
   const nombreJoursAbsents = suiviVisible.filter((suivi) => suivi.statut === "absent").length;
   const nombreJoursAControler = suiviVisible.filter((suivi) => suivi.statut === "a_renseigner").length;
 
@@ -229,6 +230,8 @@ export default function PlanningsPage() {
           </p>
         </div>
         <div className="flex items-center gap-3">
+          {peutVoirDetailsEntreprise && !peutGererEntreprise && <span className="rounded-2xl border border-indigo-100 bg-indigo-50 px-4 py-2 text-xs font-semibold text-[#264387]">Consultation seule</span>}
+          {peutGererEntreprise && <>
           <button
             type="button"
             onClick={() => setIsImportModalOpen(true)}
@@ -269,8 +272,12 @@ export default function PlanningsPage() {
             <Plus className="w-4 h-4 text-white" />
             Ajouter une entrée
           </button>
+          </>}
         </div>
       </div>
+
+      {!peutVoirDetailsEntreprise && <div className="fipa-card-enter rounded-[24px] border border-blue-100 bg-blue-50/70 px-5 py-4 text-sm text-[#264387] shadow-sm">Cette entreprise est visible en aperçu uniquement. Le planning détaillé n’est pas accessible avec votre niveau actuel.</div>}
+      {peutVoirDetailsEntreprise && !peutGererEntreprise && <div className="fipa-card-enter rounded-[24px] border border-indigo-100 bg-indigo-50/70 px-5 py-4 text-sm text-[#264387] shadow-sm">Vous pouvez consulter le planning, mais aucune saisie ni modification n’est autorisée sur cette entreprise.</div>}
 
       {/* 2. Ligne de filtres */}
       <div className="fipa-card-enter flex flex-wrap items-center gap-3 rounded-[24px] border border-gray-100 bg-white p-4 text-sm shadow-sm">
@@ -317,14 +324,6 @@ export default function PlanningsPage() {
           </div>
           <p className="mt-2 text-2xl font-bold text-amber-800">{nombreJoursAControler}</p>
           <p className="text-xs text-amber-700">journées non renseignées</p>
-        </div>
-        <div className="fipa-card-enter rounded-[30px] border border-blue-200 bg-blue-50 p-5 shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:scale-[1.01] hover:shadow-lg">
-          <div className="flex items-center gap-2 text-blue-700">
-            <Clock3 className="h-4 w-4" />
-            <span className="text-xs font-semibold uppercase tracking-wide">En cours</span>
-          </div>
-          <p className="mt-2 text-2xl font-bold text-blue-800">{nombreJoursEnCours}</p>
-          <p className="text-xs text-blue-700">journées ouvertes</p>
         </div>
         <div className="fipa-card-enter rounded-[30px] border border-emerald-200 bg-emerald-50 p-5 shadow-sm transition-all duration-300 ease-out hover:-translate-y-1 hover:scale-[1.01] hover:shadow-lg">
           <div className="flex items-center gap-2 text-emerald-700">
@@ -414,7 +413,7 @@ export default function PlanningsPage() {
                         <td
                           key={j.key}
                           title={suivi.note || statutLibelles[suivi.statut]}
-                          onClick={() =>
+                          onClick={peutGererEntreprise ? () =>
                             setEditCellData({
                               agentId: agent.id,
                               agentNom: agent.nomComplet,
@@ -430,9 +429,8 @@ export default function PlanningsPage() {
                               heuresRealiseesNuitManuellement: jour.heuresRealiseesNuitManuellement,
                               suivi,
                               joursCibles: joursCiblesPourAgent(agent),
-                            })
-                          }
-                          className="py-4 px-3 text-center cursor-pointer hover:bg-blue-50/60 transition-colors group"
+                            }) : undefined}
+                          className={`py-4 px-3 text-center transition-colors group ${peutGererEntreprise ? "cursor-pointer hover:bg-blue-50/60" : "cursor-default"}`}
                         >
                           {isEmpty ? (
                             creneauxHabituels.length > 0 ? (

@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import AuthCard, { AuthSubmitIcon } from "@/components/AuthCard";
 import { authClient } from "@/lib/auth/client";
 import { messageErreurAuth } from "@/lib/auth/messages";
+import { useUserAccess } from "@/lib/auth/use-user-access";
 
 function SignInPageContent() {
   const router = useRouter();
@@ -15,6 +16,7 @@ function SignInPageContent() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const { refreshAccess } = useUserAccess();
 
   const accountCreated = searchParams.get("created") === "1";
   const emailVerified = searchParams.get("verified") === "1";
@@ -41,7 +43,20 @@ function SignInPageContent() {
       }
 
       const syncPayload = await syncResponse.json();
-      router.replace(syncPayload.access?.role === "admin" ? "/administration" : "/");
+      await refreshAccess();
+      const access = syncPayload.access;
+      const destination = !access?.isPrimaryAdmin
+        ? "/"
+        : access.adminPermissions?.dashboard
+          ? "/administration"
+          : access.adminPermissions?.users_view
+            ? "/administration/utilisateurs"
+            : access.adminPermissions?.companies_view
+              ? "/administration/entreprises"
+              : access.adminPermissions?.history_all
+                ? "/historique"
+                : "/administration";
+      router.replace(destination);
       router.refresh();
     } catch (signInError) {
       setError(messageErreurAuth(signInError, "sign-in"));

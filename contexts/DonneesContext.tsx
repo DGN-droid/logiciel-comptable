@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { agentsMock, entreprisesMock, entrepriseMockId, planningsSemaineMock, joursFeriesMock, AgentComplet, Entreprise, PrimeAgent, semaineMock } from "@/lib/donnees-mock";
 import { nomsJoursFeries2026 } from "@/lib/jours-feries";
 import { JourSemaine, SemainePlanning, CreneauTravail, TypeRegime } from "@/lib/calcul-hs/types";
@@ -15,6 +15,7 @@ export interface NotificationFipa {
   id: string;
   message: string;
   type: TypeNotification;
+  createdAt?: string;
 }
 
 export interface AgentCreationInput {
@@ -31,6 +32,23 @@ export interface AgentCreationInput {
   entrepriseId?: string;
 }
 
+export interface PlanningCreationInput {
+  agentNomComplet: string;
+  date: string;
+  heureDebut: string;
+  heureFin: string;
+}
+
+interface DonneesEntrepriseSnapshot {
+  agents: AgentComplet[];
+  plannings: Record<string, SemainePlanning>;
+  joursFeries: string[];
+  joursFeriesGouvernement: string[];
+  nomsJoursFeries: Record<string, string>;
+  suivisJours: Record<string, SuiviJour>;
+  notesPeriodes: NotePeriode[];
+}
+
 interface DonneesContextType {
   agents: AgentComplet[];
   agentsEntreprise: AgentComplet[];
@@ -38,7 +56,8 @@ interface DonneesContextType {
   entrepriseSelectionneeId: string;
   entrepriseSelectionnee: Entreprise | undefined;
   setEntrepriseSelectionneeId: (id: string) => void;
-  ajouterEntreprise: (entreprise: Omit<Entreprise, "id">, agents: AgentCreationInput[]) => void;
+  rafraichirEntreprises: () => Promise<boolean>;
+  ajouterEntreprise: (entreprise: Omit<Entreprise, "id">, agents: AgentCreationInput[], plannings?: PlanningCreationInput[]) => Promise<boolean>;
   plannings: Record<string, SemainePlanning>;
   joursFeries: string[];
   joursFeriesGouvernement: string[];
@@ -100,9 +119,144 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
   const [notesChargees, setNotesChargees] = useState(false);
   const [suivisCharges, setSuivisCharges] = useState(false);
   const [feriesCharges, setFeriesCharges] = useState(false);
+  const [donneesParEntreprise, setDonneesParEntreprise] = useState<Record<string, Partial<DonneesEntrepriseSnapshot>>>({});
+  const rafraichissementEntreprisesEnCours = useRef(false);
+  const dernierRafraichissementEntreprises = useRef(0);
+
+  const chargerNotifications = async () => {
+    try {
+      const response = await fetch("/api/notifications", { cache: "no-store" });
+      if (!response.ok) return;
+      const payload = await response.json() as { notifications?: Array<{ id: string; message: string; type: string; createdAt?: string }> };
+      const notificationsDistantes: NotificationFipa[] = (payload.notifications ?? [])
+        .filter((notification) => typeof notification.id === "string" && typeof notification.message === "string" && ["success", "info", "warning", "error"].includes(notification.type))
+        .map((notification) => ({ ...notification, type: notification.type as TypeNotification }));
+      if (notificationsDistantes.length === 0) return;
+      setNotifications((precedentes) => {
+        const idsDistants = new Set(notificationsDistantes.map((notification) => notification.id));
+        return [...notificationsDistantes, ...precedentes.filter((notification) => !idsDistants.has(notification.id))].slice(0, 5);
+      });
+    } catch {
+      // Les notifications distantes restent facultatives hors connexion.
+    }
+  };
 
   const entrepriseSelectionnee = entreprises.find((entreprise) => entreprise.id === entrepriseSelectionneeId);
-  const agentsEntreprise = agents.filter((agent) => agent.entrepriseId === entrepriseSelectionneeId);
+  const agentsEntreprise = entrepriseSelectionnee?.peutVoirDetails === false
+    ? []
+    : agents.filter((agent) => agent.entrepriseId === entrepriseSelectionneeId);
+  const entrepriseEstGerable = (entrepriseId: string) => entreprises.find((entreprise) => entreprise.id === entrepriseId)?.peutGerer !== false;
+
+  const synchroniserDonneesEntreprise = async (
+    entrepriseId: string,
+    modifications: Partial<DonneesEntrepriseSnapshot> = {},
+  ) => {
+    const agentsSource = modifications.agents ?? agents;
+    const planningsSource = modifications.plannings ?? plannings;
+    const snapshot: DonneesEntrepriseSnapshot = {
+      agents: agentsSource.filter((agent) => agent.entrepriseId === entrepriseId),
+      plannings: Object.fromEntries(agentsSource.filter((agent) => agent.entrepriseId === entrepriseId).map((agent) => [agent.id, planningsSource[agent.id]]).filter(([, planning]) => Boolean(planning))),
+      joursFeries: modifications.joursFeries ?? joursFeries,
+      joursFeriesGouvernement: modifications.joursFeriesGouvernement ?? joursFeriesGouvernement,
+      nomsJoursFeries: modifications.nomsJoursFeries ?? nomsJoursFeries,
+      suivisJours: modifications.suivisJours ?? suivisJours,
+      notesPeriodes: modifications.notesPeriodes ?? notesPeriodes,
+    };
+    try {
+      const response = await fetch("/api/entreprises", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "donnees", entrepriseId, donnees: snapshot }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        notifier(payload?.error ?? "Les données n’ont pas pu être synchronisées avec la base de données.", "warning");
+        return false;
+      }
+      return true;
+    } catch {
+      notifier("Données conservées localement. La synchronisation sera réessayée au retour de la connexion.", "warning");
+      return false;
+    }
+  };
+
+  const rafraichirEntreprises = async () => {
+    if (rafraichissementEntreprisesEnCours.current) return false;
+    if (Date.now() - dernierRafraichissementEntreprises.current < 1500) return false;
+    rafraichissementEntreprisesEnCours.current = true;
+    dernierRafraichissementEntreprises.current = Date.now();
+    try {
+      const response = await fetch("/api/entreprises");
+      if (!response.ok) return false;
+      const payload = await response.json() as { entreprises?: Array<Entreprise & { agents?: AgentComplet[]; plannings?: Record<string, SemainePlanning>; donnees?: Partial<DonneesEntrepriseSnapshot> | null }> };
+      if (!Array.isArray(payload.entreprises)) return false;
+
+      setEntreprises((precedentes) => payload.entreprises!.map((distante) => {
+        const locale = precedentes.find((entreprise) => entreprise.id === distante.id);
+        return {
+          ...locale,
+          ...distante,
+          postes: distante.peutVoirDetails === false ? [] : (distante.postes.length > 0 ? distante.postes : locale?.postes ?? []),
+        };
+      }));
+      const agentsDistants = payload.entreprises.flatMap((entreprise) => entreprise.agents ?? []);
+      const planningsDistants = Object.assign({}, ...payload.entreprises.map((entreprise) => entreprise.plannings ?? {}));
+      if (agentsDistants.length > 0) {
+        setAgents((precedents) => {
+          const distantsParId = new Map(agentsDistants.map((agent) => [agent.id, agent]));
+          return [...agentsDistants, ...precedents.filter((agent) => !distantsParId.has(agent.id))];
+        });
+      }
+      if (Object.keys(planningsDistants).length > 0) {
+        setPlannings((precedents) => ({ ...precedents, ...planningsDistants }));
+      }
+      const snapshots = Object.fromEntries(payload.entreprises.flatMap((entreprise) => {
+        if (entreprise.donnees && typeof entreprise.donnees === "object") return [[entreprise.id, entreprise.donnees]];
+        if ((entreprise.agents?.length ?? 0) > 0 || Object.keys(entreprise.plannings ?? {}).length > 0) {
+          return [[entreprise.id, { agents: entreprise.agents ?? [], plannings: entreprise.plannings ?? {} }]];
+        }
+        return [];
+      }));
+      if (Object.keys(snapshots).length > 0) setDonneesParEntreprise((precedentes) => ({ ...precedentes, ...snapshots }));
+      setEntrepriseSelectionneeId((precedente) => payload.entreprises?.some((entreprise) => entreprise.id === precedente) ? precedente : payload.entreprises?.[0]?.id ?? precedente);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      rafraichissementEntreprisesEnCours.current = false;
+    }
+  };
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void rafraichirEntreprises(); }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    const donnees = donneesParEntreprise[entrepriseSelectionneeId];
+    if (!donnees) return;
+    if (donnees.agents) setAgents((precedents) => {
+      const ids = new Set(donnees.agents!.map((agent) => agent.id));
+      return [...donnees.agents!, ...precedents.filter((agent) => !ids.has(agent.id) && agent.entrepriseId !== entrepriseSelectionneeId)];
+    });
+    if (donnees.plannings) setPlannings((precedents) => ({ ...precedents, ...donnees.plannings }));
+    if (donnees.joursFeries) setJoursFeries(donnees.joursFeries);
+    if (donnees.joursFeriesGouvernement) setJoursFeriesGouvernement(donnees.joursFeriesGouvernement);
+    if (donnees.nomsJoursFeries) setNomsJoursFeries(donnees.nomsJoursFeries);
+    if (donnees.suivisJours) setSuivisJours(donnees.suivisJours);
+    if (donnees.notesPeriodes) setNotesPeriodes(donnees.notesPeriodes);
+  }, [donneesParEntreprise, entrepriseSelectionneeId]);
+
+  useEffect(() => {
+    void chargerNotifications();
+    const rafraichir = () => { void chargerNotifications(); void rafraichirEntreprises(); };
+    window.addEventListener("fipa:navigation", rafraichir);
+    window.addEventListener("focus", rafraichir);
+    return () => {
+      window.removeEventListener("fipa:navigation", rafraichir);
+      window.removeEventListener("focus", rafraichir);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -155,6 +309,11 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
   const ajouterAgent = (nouveau: AgentCreationInput) => {
     const id = Date.now().toString();
     const entrepriseId = nouveau.entrepriseId ?? entrepriseSelectionneeId;
+    const entrepriseCible = entreprises.find((entreprise) => entreprise.id === entrepriseId);
+    if (entrepriseCible?.peutGerer === false) {
+      notifier("Vous ne pouvez pas modifier cette entreprise.", "error");
+      return;
+    }
     const nouvelAgent: AgentComplet = {
       id,
       entrepriseId,
@@ -171,7 +330,8 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
       joursTravail: [...nouveau.joursTravail],
     };
 
-    setAgents((prev) => [nouvelAgent, ...prev]);
+    const agentsSuivants = [nouvelAgent, ...agents];
+    setAgents(agentsSuivants);
     notifier("Nouvel agent créé.");
 
     // Initialiser un planning vide pour la semaine S30 pour ce nouvel agent
@@ -184,13 +344,12 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
       sam: { date: "2026-08-01", creneaux: [] },
       dim: { date: "2026-08-02", creneaux: [] },
     };
-    setPlannings((prev) => ({
-      ...prev,
-      [id]: planningVide,
-    }));
+    const planningsSuivants = { ...plannings, [id]: planningVide };
+    setPlannings(planningsSuivants);
+    void synchroniserDonneesEntreprise(entrepriseId, { agents: agentsSuivants, plannings: planningsSuivants });
   };
 
-  const ajouterEntreprise = (nouvelle: Omit<Entreprise, "id">, agentsNouveaux: AgentCreationInput[]) => {
+  const ajouterEntreprise = async (nouvelle: Omit<Entreprise, "id">, agentsNouveaux: AgentCreationInput[], planningsImportes: PlanningCreationInput[] = []) => {
     const entrepriseId = "entreprise-" + Date.now();
     const entreprise: Entreprise = {
       ...nouvelle,
@@ -229,7 +388,41 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       ...Object.fromEntries(nouveauxAgents.map((agent) => [agent.id, planningVide()])),
     }));
+    const planningParAgent = Object.fromEntries(nouveauxAgents.map((agent) => [agent.id, planningVide()]));
+    for (const planningImporte of planningsImportes) {
+      const agent = nouveauxAgents.find((candidat) => candidat.nomComplet.trim().toLowerCase() === planningImporte.agentNomComplet.trim().toLowerCase());
+      if (!agent) continue;
+      const jour = Object.keys(planningParAgent[agent.id]).find((jour) => planningParAgent[agent.id][jour as keyof SemainePlanning].date === planningImporte.date) as keyof SemainePlanning | undefined;
+      if (!jour) continue;
+      planningParAgent[agent.id][jour].creneaux.push({ heureDebut: planningImporte.heureDebut, heureFin: planningImporte.heureFin });
+    }
+    setPlannings((prev) => ({ ...prev, ...planningParAgent }));
     notifier("Entreprise « " + entreprise.nom + " » créée avec " + nouveauxAgents.length + " agent" + (nouveauxAgents.length > 1 ? "s" : "") + ".");
+    try {
+      const response = await fetch("/api/entreprises", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...entreprise,
+          id: entrepriseId,
+          agents: nouveauxAgents,
+          plannings: planningParAgent,
+        }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null) as { error?: string } | null;
+        notifier(payload?.error ?? "L'entreprise n'a pas pu être enregistrée pour votre compte.", "warning");
+        return false;
+      }
+      const payload = await response.json() as { entreprise?: Entreprise };
+      if (payload.entreprise) {
+        setEntreprises((prev) => prev.map((item) => item.id === entrepriseId ? { ...item, ...payload.entreprise } : item));
+      }
+      return true;
+    } catch {
+      notifier("Entreprise créée localement. La synchronisation sera réessayée au retour de la connexion.", "warning");
+      return false;
+    }
   };
 
   const modifierConfigurationPaie = (
@@ -238,11 +431,19 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
     inclureHeuresSupDansPaie: boolean | null,
     primes: PrimeAgent[],
   ) => {
-    setAgents((prev) => prev.map((agent) => (
+    const agent = agents.find((item) => item.id === agentId);
+    if (agent && !entrepriseEstGerable(agent.entrepriseId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
+    if (!agent) return;
+    const agentsSuivants = agents.map((agent) => (
       agent.id === agentId
         ? { ...agent, salaireBaseMensuel, inclureHeuresSupDansPaie, primes: primes.map((prime) => ({ ...prime })) }
         : agent
-    )));
+    ));
+    setAgents(agentsSuivants);
+    void synchroniserDonneesEntreprise(agent.entrepriseId, { agents: agentsSuivants });
     notifier("Configuration de paie mise à jour.");
   };
 
@@ -257,8 +458,12 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
     heuresRealiseesJourManuellement?: boolean,
     heuresRealiseesNuitManuellement?: boolean,
   ) => {
-    setPlannings((prev) => {
-      const agentPlanning = prev[agentId] || {
+    const agent = agents.find((item) => item.id === agentId);
+    if (agent && !entrepriseEstGerable(agent.entrepriseId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
+    const agentPlanning = plannings[agentId] || {
         lun: { date: "2026-07-27", creneaux: [] },
         mar: { date: "2026-07-28", creneaux: [] },
         mer: { date: "2026-07-29", creneaux: [] },
@@ -267,41 +472,32 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
         sam: { date: "2026-08-01", creneaux: [] },
         dim: { date: "2026-08-02", creneaux: [] },
       };
-      return {
-        ...prev,
-        [agentId]: {
-          ...agentPlanning,
-          [jour]: {
-            ...agentPlanning[jour],
-            creneaux,
-            heuresRealisees: heuresRealisees === null
-              ? undefined
-              : heuresRealisees ?? agentPlanning[jour].heuresRealisees,
-            heuresRealiseesManuellement: heuresRealisees === null
-              ? undefined
-              : heuresRealiseesManuellement ?? agentPlanning[jour].heuresRealiseesManuellement ?? false,
-            heuresRealiseesJour: heuresRealisees === null || heuresRealiseesJour === null
-              ? undefined
-              : heuresRealiseesJour ?? agentPlanning[jour].heuresRealiseesJour,
-            heuresRealiseesNuit: heuresRealisees === null || heuresRealiseesNuit === null
-              ? undefined
-              : heuresRealiseesNuit ?? agentPlanning[jour].heuresRealiseesNuit,
-            heuresRealiseesJourManuellement: heuresRealisees === null || heuresRealiseesJour === null
-              ? undefined
-              : heuresRealiseesJourManuellement ?? agentPlanning[jour].heuresRealiseesJourManuellement ?? false,
-            heuresRealiseesNuitManuellement: heuresRealisees === null || heuresRealiseesNuit === null
-              ? undefined
-              : heuresRealiseesNuitManuellement ?? agentPlanning[jour].heuresRealiseesNuitManuellement ?? false,
-            creneauxHabituels: creneaux.length > 0
-              ? [...creneaux]
-              : agentPlanning[jour].creneauxHabituels,
-          },
+    const planningsSuivants = {
+      ...plannings,
+      [agentId]: {
+        ...agentPlanning,
+        [jour]: {
+          ...agentPlanning[jour],
+          creneaux,
+          heuresRealisees: heuresRealisees === null ? undefined : heuresRealisees ?? agentPlanning[jour].heuresRealisees,
+          heuresRealiseesManuellement: heuresRealisees === null ? undefined : heuresRealiseesManuellement ?? agentPlanning[jour].heuresRealiseesManuellement ?? false,
+          heuresRealiseesJour: heuresRealisees === null || heuresRealiseesJour === null ? undefined : heuresRealiseesJour ?? agentPlanning[jour].heuresRealiseesJour,
+          heuresRealiseesNuit: heuresRealisees === null || heuresRealiseesNuit === null ? undefined : heuresRealiseesNuit ?? agentPlanning[jour].heuresRealiseesNuit,
+          heuresRealiseesJourManuellement: heuresRealisees === null || heuresRealiseesJour === null ? undefined : heuresRealiseesJourManuellement ?? agentPlanning[jour].heuresRealiseesJourManuellement ?? false,
+          heuresRealiseesNuitManuellement: heuresRealisees === null || heuresRealiseesNuit === null ? undefined : heuresRealiseesNuitManuellement ?? agentPlanning[jour].heuresRealiseesNuitManuellement ?? false,
+          creneauxHabituels: creneaux.length > 0 ? [...creneaux] : agentPlanning[jour].creneauxHabituels,
         },
-      };
-    });
+      },
+    };
+    setPlannings(planningsSuivants);
+    if (agent) void synchroniserDonneesEntreprise(agent.entrepriseId, { plannings: planningsSuivants });
   };
 
   const reinitialiserSemaine = (dateDebut: string, dateFin: string) => {
+    if (!entrepriseEstGerable(entrepriseSelectionneeId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
     const nettoyerJour = (jourPlanning: SemainePlanning["lun"]) => (
       jourPlanning.date >= dateDebut && jourPlanning.date <= dateFin
         ? {
@@ -324,8 +520,8 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
         : jourPlanning
     );
 
-    setPlannings((prev) => Object.fromEntries(
-      Object.entries(prev).map(([agentId, planning]) => [
+    const planningsSuivants = Object.fromEntries(
+      Object.entries(plannings).map(([agentId, planning]) => [
         agentId,
         {
           lun: nettoyerJour(planning.lun),
@@ -337,34 +533,47 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
           dim: nettoyerJour(planning.dim),
         },
       ]),
-    ));
+    );
+    setPlannings(planningsSuivants);
 
-    setSuivisJours((prev) => Object.fromEntries(
-      Object.entries(prev).filter(([, suivi]) => suivi.date < dateDebut || suivi.date > dateFin),
-    ));
+    const suivisSuivants = Object.fromEntries(
+      Object.entries(suivisJours).filter(([, suivi]) => suivi.date < dateDebut || suivi.date > dateFin),
+    );
+    setSuivisJours(suivisSuivants);
+    void synchroniserDonneesEntreprise(entrepriseSelectionneeId, { plannings: planningsSuivants, suivisJours: suivisSuivants });
   };
 
   const ajouterJourFerie = (nom: string, date: string) => {
+    if (!entrepriseEstGerable(entrepriseSelectionneeId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
     const nomPropre = nom.trim() || nomsJoursFeries2026[date] || `Jour férié (${date})`;
-    setJoursFeries((prev) => {
-      if (prev.includes(date)) return prev;
-      return [...prev, date].sort();
-    });
+    const joursFeriesSuivants = joursFeries.includes(date) ? joursFeries : [...joursFeries, date].sort();
     // Un jour ajouté depuis le calendrier correspond à une déclaration
     // gouvernementale et bénéficie donc de la règle spéciale des jours fériés.
-    setJoursFeriesGouvernement((prev) => (prev.includes(date) ? prev : [...prev, date].sort()));
-    setNomsJoursFeries((prev) => ({ ...prev, [date]: nomPropre }));
+    const joursFeriesGouvernementSuivants = joursFeriesGouvernement.includes(date) ? joursFeriesGouvernement : [...joursFeriesGouvernement, date].sort();
+    const nomsJoursFeriesSuivants = { ...nomsJoursFeries, [date]: nomPropre };
+    setJoursFeries(joursFeriesSuivants);
+    setJoursFeriesGouvernement(joursFeriesGouvernementSuivants);
+    setNomsJoursFeries(nomsJoursFeriesSuivants);
+    void synchroniserDonneesEntreprise(entrepriseSelectionneeId, { joursFeries: joursFeriesSuivants, joursFeriesGouvernement: joursFeriesGouvernementSuivants, nomsJoursFeries: nomsJoursFeriesSuivants });
     notifier("Jour férié ajouté au calendrier.");
   };
 
   const supprimerJourFerie = (date: string) => {
-    setJoursFeries((prev) => prev.filter((d) => d !== date));
-    setNomsJoursFeries((prev) => {
-      const suivant = { ...prev };
-      delete suivant[date];
-      return suivant;
-    });
-    setJoursFeriesGouvernement((prev) => prev.filter((d) => d !== date));
+    if (!entrepriseEstGerable(entrepriseSelectionneeId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
+    const joursFeriesSuivants = joursFeries.filter((d) => d !== date);
+    const nomsJoursFeriesSuivants = { ...nomsJoursFeries };
+    delete nomsJoursFeriesSuivants[date];
+    const joursFeriesGouvernementSuivants = joursFeriesGouvernement.filter((d) => d !== date);
+    setJoursFeries(joursFeriesSuivants);
+    setNomsJoursFeries(nomsJoursFeriesSuivants);
+    setJoursFeriesGouvernement(joursFeriesGouvernementSuivants);
+    void synchroniserDonneesEntreprise(entrepriseSelectionneeId, { joursFeries: joursFeriesSuivants, joursFeriesGouvernement: joursFeriesGouvernementSuivants, nomsJoursFeries: nomsJoursFeriesSuivants });
     notifier("Jour férié supprimé du calendrier.");
   };
 
@@ -375,19 +584,26 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
     note: string,
     statutNuit?: StatutSuiviJour,
   ) => {
+    const agent = agents.find((item) => item.id === agentId);
+    if (agent && !entrepriseEstGerable(agent.entrepriseId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
     const maintenant = new Date().toISOString();
-    setSuivisJours((prev) => ({
-      ...prev,
+    const suivisSuivants = {
+      ...suivisJours,
       [cleSuiviJour(agentId, date)]: {
-        ...prev[cleSuiviJour(agentId, date)],
+        ...suivisJours[cleSuiviJour(agentId, date)],
         agentId,
         date,
         statut,
-        statutNuit: statutNuit ?? prev[cleSuiviJour(agentId, date)]?.statutNuit ?? "a_renseigner",
+        statutNuit: statutNuit ?? suivisJours[cleSuiviJour(agentId, date)]?.statutNuit ?? "a_renseigner",
         note,
         modifieLe: maintenant,
       },
-    }));
+    };
+    setSuivisJours(suivisSuivants);
+    if (agent) void synchroniserDonneesEntreprise(agent.entrepriseId, { suivisJours: suivisSuivants });
   };
 
   const modifierReglesMajoration = async (nouvellesRegles: ReglesMajoration) => {
@@ -409,16 +625,29 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
   };
 
   const ajouterNotePeriode = (note: Omit<NotePeriode, "id">) => {
-    setNotesPeriodes((prev) => [...prev, { ...note, id: Date.now().toString() }].sort((a, b) => a.dateDebut.localeCompare(b.dateDebut)));
+    if (!entrepriseEstGerable(entrepriseSelectionneeId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
+    const notesSuivantes = [...notesPeriodes, { ...note, id: Date.now().toString() }].sort((a, b) => a.dateDebut.localeCompare(b.dateDebut));
+    setNotesPeriodes(notesSuivantes);
+    void synchroniserDonneesEntreprise(entrepriseSelectionneeId, { notesPeriodes: notesSuivantes });
     notifier("Nouvelle note ajoutée au calendrier.");
   };
 
   const supprimerNotePeriode = (id: string) => {
-    setNotesPeriodes((prev) => prev.filter((note) => note.id !== id));
+    if (!entrepriseEstGerable(entrepriseSelectionneeId)) {
+      notifier("Cette entreprise est en consultation seule.", "error");
+      return;
+    }
+    const notesSuivantes = notesPeriodes.filter((note) => note.id !== id);
+    setNotesPeriodes(notesSuivantes);
+    void synchroniserDonneesEntreprise(entrepriseSelectionneeId, { notesPeriodes: notesSuivantes });
     notifier("Note supprimée.");
   };
 
   const notifier = (message: string, type: TypeNotification = "success") => {
+    window.dispatchEvent(new Event("fipa:action-end"));
     setNotifications((prev) => [
       ...prev,
       { id: `${Date.now()}-${Math.random()}`, message, type },
@@ -427,6 +656,11 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
 
   const fermerNotification = (id: string) => {
     setNotifications((prev) => prev.filter((notification) => notification.id !== id));
+    void fetch("/api/notifications", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+    }).catch(() => undefined);
   };
 
   return (
@@ -438,6 +672,7 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
         entrepriseSelectionneeId,
         entrepriseSelectionnee,
         setEntrepriseSelectionneeId,
+        rafraichirEntreprises,
         ajouterEntreprise,
         plannings,
         joursFeries,

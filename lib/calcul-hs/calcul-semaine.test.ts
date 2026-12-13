@@ -431,3 +431,96 @@ test("Regles de majoration personnalisables", () => {
     ],
   );
 });
+
+test("Un créneau du vendredi vers un férié déclaré est classé selon la date réelle", () => {
+  const agent: AgentPourCalcul = { id: "overnight-ferie-a", nomComplet: "Agent Nuit A", regime: "Standard", dureeReferenceSemaine: 40 };
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [] }, mar: { date: "2026-10-06", creneaux: [] },
+    mer: { date: "2026-10-07", creneaux: [] }, jeu: { date: "2026-10-08", creneaux: [] },
+    ven: { date: "2026-10-09", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    sam: { date: "2026-10-10", creneaux: [] }, dim: { date: "2026-10-11", creneaux: [] },
+  };
+  const resultat = calculerHeuresSupSemaine(agent, planning, [], undefined, ["2026-10-10"]);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 10);
+  assert.strictEqual(resultat.seuilEffectif, 32);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 8);
+  assert.strictEqual(resultat.repartitionHeuresSupplementaires.nuitFerie, 5);
+  assert.strictEqual(resultat.repartitionHeuresSupplementaires.jourFerie, 3);
+  assert.deepStrictEqual(resultat.cumulParJour[4].segmentsReels?.filter((segment) => segment.heuresSupplementaires > 0).map((segment) => segment.dateReelle), ["2026-10-10", "2026-10-10"]);
+});
+
+test("Un poste commencé un férié ne rend pas automatiquement le lendemain férié", () => {
+  const agent: AgentPourCalcul = { id: "overnight-ferie-b", nomComplet: "Agent Nuit B", regime: "Standard", dureeReferenceSemaine: 40 };
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [] }, mar: { date: "2026-10-06", creneaux: [] },
+    mer: { date: "2026-10-07", creneaux: [] }, jeu: { date: "2026-10-08", creneaux: [] },
+    ven: { date: "2026-10-09", creneaux: [] },
+    sam: { date: "2026-10-10", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    dim: { date: "2026-10-11", creneaux: [] },
+  };
+  const resultat = calculerHeuresSupSemaine(agent, planning, [], undefined, ["2026-10-10"]);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 10);
+  assert.strictEqual(resultat.seuilEffectif, 38);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 2);
+  assert.strictEqual(resultat.repartitionHeuresSupplementaires.nuitFerie, 2);
+  assert.strictEqual(resultat.cumulParJour[5].segmentsReels?.filter((segment) => segment.heuresSupplementaires > 0).length, 1);
+  assert.strictEqual(resultat.cumulParJour[5].segmentsReels?.find((segment) => segment.heuresSupplementaires > 0)?.dateReelle, "2026-10-10");
+});
+
+test("Le dimanche réel est classé dimanche même lorsqu'il suit un créneau du samedi", () => {
+  const agent: AgentPourCalcul = { id: "overnight-ferie-c", nomComplet: "Agent Nuit C", regime: "Standard", dureeReferenceSemaine: 40 };
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mar: { date: "2026-10-06", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    mer: { date: "2026-10-07", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    jeu: { date: "2026-10-08", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    ven: { date: "2026-10-09", creneaux: [{ heureDebut: "08:00", heureFin: "16:00" }] },
+    sam: { date: "2026-10-10", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    dim: { date: "2026-10-11", creneaux: [] },
+  };
+  const resultat = calculerHeuresSupSemaine(agent, planning, []);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 50);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 10);
+  assert.strictEqual(resultat.repartitionHeuresSupplementaires.nuitOuvre, 2);
+  assert.strictEqual(resultat.repartitionHeuresSupplementaires.nuitFerie, 5);
+  assert.strictEqual(resultat.repartitionHeuresSupplementaires.jourFerie, 3);
+});
+
+test("Une semaine de postes de nuit respecte le cumul chronologique et les dates réelles", () => {
+  const agent: AgentPourCalcul = { id: "victoire-reelle", nomComplet: "Victoire", regime: "Equivalence", dureeReferenceSemaine: 46 };
+  const planning: SemainePlanning = {
+    lun: { date: "2026-06-29", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    mar: { date: "2026-06-30", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    mer: { date: "2026-07-01", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    jeu: { date: "2026-07-02", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    ven: { date: "2026-07-03", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    sam: { date: "2026-07-04", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+    dim: { date: "2026-07-05", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }] },
+  };
+  const resultat = calculerHeuresSupSemaine(agent, planning, []);
+  assert.strictEqual(resultat.heuresRealiseesTotales, 70);
+  assert.strictEqual(resultat.heuresSupplementairesTotales, 24);
+  assert.deepStrictEqual(resultat.detailsParTaux.map((detail) => ({ taux: detail.taux, heures: detail.nombreHeures, categorie: detail.categorie })), [
+    { taux: 12, heures: 6, categorie: "jourOuvre" },
+    { taux: 50, heures: 8, categorie: "nuitOuvre" },
+    { taux: 50, heures: 3, categorie: "jourFerie" },
+    { taux: 100, heures: 7, categorie: "nuitFerie" },
+  ]);
+});
+
+test("Une correction manuelle jour/nuit conserve la date réelle après minuit", () => {
+  const agent: AgentPourCalcul = { id: "correction-overnight", nomComplet: "Agent Correction", regime: "Standard", dureeReferenceSemaine: 40 };
+  const planning: SemainePlanning = {
+    lun: { date: "2026-10-05", creneaux: [] }, mar: { date: "2026-10-06", creneaux: [] },
+    mer: { date: "2026-10-07", creneaux: [] }, jeu: { date: "2026-10-08", creneaux: [] },
+    ven: { date: "2026-10-09", creneaux: [{ heureDebut: "22:00", heureFin: "08:00" }], heuresRealiseesJour: 3, heuresRealiseesNuit: 5 },
+    sam: { date: "2026-10-10", creneaux: [] }, dim: { date: "2026-10-11", creneaux: [] },
+  };
+  const resultat = calculerHeuresSupSemaine(agent, planning, [], undefined, ["2026-10-10"]);
+  const segments = resultat.cumulParJour[4].segmentsReels ?? [];
+  assert.deepStrictEqual(segments.map((segment) => [segment.dateReelle, segment.heureDebut, segment.heureFin]), [
+    ["2026-10-09", "22:00", "00:00"],
+    ["2026-10-10", "00:00", "03:00"],
+    ["2026-10-10", "05:00", "08:00"],
+  ]);
+});

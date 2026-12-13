@@ -3,6 +3,7 @@ import "./globals.css";
 import ClientLayoutWrapper from "@/components/ClientLayoutWrapper";
 import { DonneesProvider } from "@/contexts/DonneesContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
+import { UserAccessProvider } from "@/lib/auth/use-user-access";
 
 export const metadata: Metadata = {
   title: "La FIPA - Heures Supplémentaires",
@@ -22,7 +23,9 @@ export default function RootLayout({
       <body className="min-h-full flex bg-gray-50 text-gray-900 font-sans">
         <DonneesProvider>
           <ThemeProvider>
-            <ClientLayoutWrapper>{children}</ClientLayoutWrapper>
+            <UserAccessProvider>
+              <ClientLayoutWrapper>{children}</ClientLayoutWrapper>
+            </UserAccessProvider>
           </ThemeProvider>
         </DonneesProvider>
       </body>

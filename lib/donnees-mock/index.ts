@@ -5,6 +5,8 @@ export const entrepriseMock = "Pharmacie Centrale";
 export const entrepriseMockId = "pharmacie-centrale";
 export const semaineMock = { libelle: "S30", dateDebut: "2026-07-27", dateFin: "2026-08-02" };
 
+export type NiveauAccesEntreprise = "apercu" | "consultation" | "gestion";
+
 export interface Entreprise {
   id: string;
   nom: string;
@@ -13,6 +15,15 @@ export interface Entreprise {
   telephone: string;
   email: string;
   postes: string[];
+  createurUtilisateurId?: string | null;
+  createurNom?: string | null;
+  createurEmail?: string | null;
+  utilisateurAssigneId?: string | null;
+  utilisateurAssigneNom?: string | null;
+  utilisateurAssigneEmail?: string | null;
+  niveauAcces?: NiveauAccesEntreprise;
+  peutGerer?: boolean;
+  peutVoirDetails?: boolean;
 }
 
 export const entreprisesMock: Entreprise[] = [

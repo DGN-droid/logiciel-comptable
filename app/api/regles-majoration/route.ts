@@ -90,7 +90,7 @@ export async function PUT(request: Request) {
     if (originError) return originError;
 
     const identity = await currentUser();
-    if (!identity || identity.access.role !== "admin") {
+    if (!identity || !identity.access.isPrimaryAdmin) {
       return NextResponse.json({ error: "Seul un administrateur peut modifier ces règles." }, { status: 403 });
     }
 

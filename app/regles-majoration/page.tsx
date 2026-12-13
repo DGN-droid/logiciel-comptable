@@ -39,7 +39,8 @@ function formatDateEffet(date: string) {
 
 export default function ReglesMajorationPage() {
   const { regles, modifierReglesMajoration } = useDonnees();
-  const { isAdmin, isLoading: accessLoading } = useUserAccess();
+  const { isPrimaryAdmin, isLoading: accessLoading } = useUserAccess();
+  const canManageRules = isPrimaryAdmin;
   const [form, setForm] = useState<ReglesMajoration>(regles);
   const [enregistre, setEnregistre] = useState(false);
 
@@ -93,7 +94,7 @@ export default function ReglesMajorationPage() {
 
   const enregistrer = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!isAdmin) return;
+    if (!canManageRules) return;
     setEnregistre(await modifierReglesMajoration({ ...form }));
   };
 
@@ -116,7 +117,7 @@ export default function ReglesMajorationPage() {
         </p>
       </div>
 
-      {!accessLoading && !isAdmin && (
+      {!accessLoading && !canManageRules && (
         <div className="rounded-xl border border-gray-200 bg-gray-100 p-4 text-sm font-medium text-gray-700">
           Consultation seule : seul l’administrateur peut modifier les règles de majoration.
         </div>
@@ -135,7 +136,7 @@ export default function ReglesMajorationPage() {
       </div>
 
       <form onSubmit={enregistrer} className="fipa-card-enter rounded-[26px] border border-gray-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-md">
-        <fieldset disabled={!isAdmin || accessLoading} className="contents">
+        <fieldset disabled={!canManageRules || accessLoading} className="contents">
         <div className="flex flex-col gap-3 border-b border-gray-100 px-6 py-5 md:flex-row md:items-center md:justify-between">
           <div>
             <h2 className="font-semibold text-gray-900">Paramètres applicables aux heures supplémentaires</h2>
@@ -143,7 +144,7 @@ export default function ReglesMajorationPage() {
           </div>
           <button
             type="submit"
-            title={!isAdmin ? "Réservé à l'administrateur" : undefined}
+            title={!canManageRules ? "Réservé à un administrateur autorisé" : undefined}
             className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#1c6943] px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#155435]"
           >
             <Save className="h-4 w-4" />

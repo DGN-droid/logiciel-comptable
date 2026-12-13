@@ -4,13 +4,19 @@ import { useEffect, useState } from "react";
 import { Building2, Plus, Trash2, X } from "lucide-react";
 import { JourSemaine } from "@/lib/calcul-hs/types";
 import { Entreprise, PrimeAgent } from "@/lib/donnees-mock";
-import { AgentCreationInput } from "@/contexts/DonneesContext";
+import { AgentCreationInput, PlanningCreationInput } from "@/contexts/DonneesContext";
 
 interface ModalNouvelleEntrepriseProps {
   isOpen: boolean;
   onClose: () => void;
   regimesDisponibles?: string[];
-  onSave: (entreprise: Omit<Entreprise, "id">, agents: AgentCreationInput[]) => void;
+  initialValues?: {
+    entreprise?: Partial<typeof entrepriseInitiale>;
+    postes?: string[];
+    agents?: AgentCreationInput[];
+    plannings?: PlanningCreationInput[];
+  };
+  onSave: (entreprise: Omit<Entreprise, "id">, agents: AgentCreationInput[], plannings?: PlanningCreationInput[]) => void | Promise<unknown>;
 }
 
 interface AgentEntrepriseDraft {
@@ -47,27 +53,50 @@ const agentInitial = (poste = "Administratif"): AgentEntrepriseDraft => ({
   statut: "Actif",
 });
 
-export default function ModalNouvelleEntreprise({ isOpen, onClose, regimesDisponibles: regimesRecus = [], onSave }: ModalNouvelleEntrepriseProps) {
+const convertirAgentImporteEnBrouillon = (agent: AgentCreationInput): AgentEntrepriseDraft => ({
+  nomComplet: agent.nomComplet,
+  matricule: agent.matricule,
+  poste: agent.poste || "Administratif",
+  postePersonnalise: "",
+  libelleRegime: agent.libelleRegime || "Standard",
+  libelleRegimePersonnalise: "",
+  dureeReferenceSemaine: agent.dureeReferenceSemaine || 40,
+  salaireBaseMensuel: agent.salaireBaseMensuel ?? "",
+  inclureHeuresSupDansPaie: agent.inclureHeuresSupDansPaie === null
+    ? "non-defini"
+    : agent.inclureHeuresSupDansPaie ? "oui" : "non",
+  statut: agent.statut === "Inactif" ? "Inactif" : "Actif",
+});
+
+export default function ModalNouvelleEntreprise({ isOpen, onClose, regimesDisponibles: regimesRecus = [], initialValues, onSave }: ModalNouvelleEntrepriseProps) {
   const [etape, setEtape] = useState<1 | 2>(1);
   const [entreprise, setEntreprise] = useState(entrepriseInitiale);
   const [postes, setPostes] = useState(["Administratif", "Vendeur"]);
   const [nouveauPoste, setNouveauPoste] = useState("");
   const [agents, setAgents] = useState<AgentEntrepriseDraft[]>([agentInitial()]);
+  const [regimesImportes, setRegimesImportes] = useState<string[]>([]);
   const [erreur, setErreur] = useState("");
 
   useEffect(() => {
     if (!isOpen) return;
+    const agentsImportes = initialValues?.agents ?? [];
+    const postesImportes = agentsImportes.map((agent) => agent.poste).filter(Boolean);
+    const regimesImportesDepuisFichier = agentsImportes.map((agent) => agent.libelleRegime).filter(Boolean);
     setEtape(1);
-    setEntreprise(entrepriseInitiale);
-    setPostes(["Administratif", "Vendeur"]);
+    setEntreprise({ ...entrepriseInitiale, ...(initialValues?.entreprise ?? {}) });
+    setPostes(Array.from(new Set(["Administratif", "Vendeur", ...(initialValues?.postes ?? []), ...postesImportes])));
+    setRegimesImportes(Array.from(new Set(regimesImportesDepuisFichier)));
     setNouveauPoste("");
-    setAgents([agentInitial()]);
+    setAgents(agentsImportes.length > 0 ? agentsImportes.map(convertirAgentImporteEnBrouillon) : [agentInitial()]);
     setErreur("");
-  }, [isOpen]);
+  }, [initialValues, isOpen]);
 
   if (!isOpen) return null;
 
-  const regimesDisponibles = regimesRecus.length > 0 ? regimesRecus : regimesParDefaut;
+  const regimesDisponibles = Array.from(new Set([
+    ...(regimesRecus.length > 0 ? regimesRecus : regimesParDefaut),
+    ...regimesImportes,
+  ]));
 
   const modifierEntreprise = (champ: keyof typeof entrepriseInitiale, valeur: string) => {
     setEntreprise((precedente) => ({ ...precedente, [champ]: valeur }));
@@ -117,7 +146,7 @@ export default function ModalNouvelleEntreprise({ isOpen, onClose, regimesDispon
     setEtape(2);
   };
 
-  const enregistrer = (event: React.FormEvent) => {
+  const enregistrer = async (event: React.FormEvent) => {
     event.preventDefault();
     const agentInvalide = agents.some((agent) =>
       !agent.nomComplet.trim() || !agent.matricule.trim() || !obtenirPosteAgent(agent) || !obtenirLibelleRegimeAgent(agent)
@@ -143,11 +172,16 @@ export default function ModalNouvelleEntreprise({ isOpen, onClose, regimesDispon
       joursTravail: [...joursOuvres],
     }));
 
-    onSave(
-      { nom: entreprise.nom.trim(), secteur: entreprise.secteur.trim(), adresse: entreprise.adresse.trim(), telephone: entreprise.telephone.trim(), email: entreprise.email.trim(), postes },
-      agentsFinal,
-    );
-    onClose();
+    try {
+      await onSave(
+        { nom: entreprise.nom.trim(), secteur: entreprise.secteur.trim(), adresse: entreprise.adresse.trim(), telephone: entreprise.telephone.trim(), email: entreprise.email.trim(), postes },
+        agentsFinal,
+        initialValues?.plannings ?? [],
+      );
+      onClose();
+    } catch (saveError) {
+      setErreur(saveError instanceof Error ? saveError.message : "L’entreprise n’a pas pu être enregistrée.");
+    }
   };
 
   const revenirAEtapeEntreprise = () => {

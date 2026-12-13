@@ -1,4 +1,6 @@
 import * as XLSX from "xlsx-js-style";
+import { enregistrerFichierDansDossierLocal } from "@/lib/stockage-local";
+import { memoriserFichierGenere } from "@/lib/fichiers-generes";
 
 export type ExcelCell = string | number | boolean | null;
 
@@ -28,8 +30,8 @@ function appliquerStyleModeleClient(worksheet: XLSX.WorkSheet, lignes: ExcelCell
   for (let row = range.s.r; row <= range.e.r; row += 1) {
     const libelle = String(lignes[row]?.[0] ?? "").toLowerCase();
     const estNuit = libelle.includes("(nuit)");
-    const estEntete = row === range.s.r;
-    const estTotal = libelle.includes("total") || libelle.includes("cumul");
+    const estEntete = row === range.s.r || libelle === "horaire";
+    const estTotal = libelle.includes("total") || libelle.includes("cumul") || libelle.startsWith("semaine");
 
     for (let column = range.s.c; column <= range.e.c; column += 1) {
       const adresse = XLSX.utils.encode_cell({ r: row, c: column });
@@ -93,6 +95,7 @@ export function telechargerExcel(
   nomFichier: string,
   lignes: ExcelCell[][],
   nomFeuille = "Décompte",
+  onFichierGenere?: (fichier: Blob) => void,
 ): number {
   const classeur = creerClasseur([{ nom: nomFeuille, lignes }]);
   const contenu = XLSX.write(classeur, { bookType: "xlsx", type: "array", cellStyles: true });
@@ -105,6 +108,9 @@ export function telechargerExcel(
   lien.download = nomFichierXlsx(nomFichier);
   lien.click();
   URL.revokeObjectURL(url);
+  memoriserFichierGenere(nomFichierXlsx(nomFichier), blob);
+  onFichierGenere?.(blob);
+  void enregistrerFichierDansDossierLocal(blob, nomFichierXlsx(nomFichier));
   return contenu.byteLength;
 }
 
@@ -114,13 +120,19 @@ export function telechargerBilanExcel(
   feuilleSemaine: ExcelCell[][],
   feuilleCumul: ExcelCell[][],
   libelleSemaine: string,
+  feuilleAudit: ExcelCell[][] = [],
+  onFichierGenere?: (fichier: Blob) => void,
 ): number {
-  const classeur = creerClasseur([
-    // Le même style jour/nuit que le bilan bref :
+  const feuilles: FeuilleExcel[] = [
+    // Le même style jour/nuit que le modèle mensuel :
     // ligne normale blanche, ligne « (Nuit) » bleu clair.
     { nom: `Décompte ${libelleSemaine}`, lignes: feuilleSemaine, style: "modeleClient" },
     { nom: `Cumul HS ${libelleSemaine}`, lignes: feuilleCumul, style: "modeleClient" },
-  ]);
+  ];
+  if (feuilleAudit.length > 0) {
+    feuilles.push({ nom: `Audit détaillé ${libelleSemaine}`, lignes: feuilleAudit });
+  }
+  const classeur = creerClasseur(feuilles);
   const contenu = XLSX.write(classeur, { bookType: "xlsx", type: "array", cellStyles: true });
   const blob = new Blob([contenu], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -131,17 +143,21 @@ export function telechargerBilanExcel(
   lien.download = nomFichierXlsx(nomFichier);
   lien.click();
   URL.revokeObjectURL(url);
+  memoriserFichierGenere(nomFichierXlsx(nomFichier), blob);
+  onFichierGenere?.(blob);
+  void enregistrerFichierDansDossierLocal(blob, nomFichierXlsx(nomFichier));
   return contenu.byteLength;
 }
 
-/** Télécharge le format bref inspiré du modèle Excel du cabinet. */
-export function telechargerBilanExcelBref(
+/** Télécharge le bilan mensuel, construit par blocs hebdomadaires selon le modèle du cabinet. */
+export function telechargerBilanExcelMensuel(
   nomFichier: string,
   lignesCumul: ExcelCell[][],
-  libelleSemaine: string,
+  libellePeriode: string,
+  onFichierGenere?: (fichier: Blob) => void,
 ): number {
   const classeur = creerClasseur([
-    { nom: `Cumul HS ${libelleSemaine}`, lignes: lignesCumul, style: "modeleClient" },
+    { nom: `Bilan mensuel ${libellePeriode}`, lignes: lignesCumul, style: "modeleClient" },
   ]);
   const contenu = XLSX.write(classeur, { bookType: "xlsx", type: "array", cellStyles: true });
   const blob = new Blob([contenu], {
@@ -153,5 +169,8 @@ export function telechargerBilanExcelBref(
   lien.download = nomFichierXlsx(nomFichier);
   lien.click();
   URL.revokeObjectURL(url);
+  memoriserFichierGenere(nomFichierXlsx(nomFichier), blob);
+  onFichierGenere?.(blob);
+  void enregistrerFichierDansDossierLocal(blob, nomFichierXlsx(nomFichier));
   return contenu.byteLength;
 }

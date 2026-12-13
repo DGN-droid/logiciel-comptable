@@ -6,6 +6,7 @@ import { calculerHeuresSupSemaine } from "@/lib/calcul-hs/calcul-semaine";
 import { calculerPaieAgent } from "@/lib/calcul-paie/calcul-paie-agent";
 import { telechargerCSV } from "@/lib/export-csv";
 import { enregistrerExportHistorique } from "@/lib/historique-exports";
+import { memoriserEntreprisePourFichier } from "@/lib/fichiers-generes";
 import { Wallet, Info, CheckCircle2, Download, Settings2 } from "lucide-react";
 import ModalConfigurationPaie from "@/components/ModalConfigurationPaie";
 
@@ -15,6 +16,7 @@ function formatFCFA(montant: number): string {
 
 export default function PaiePage() {
   const { agentsEntreprise, plannings, joursFeries, joursFeriesGouvernement, regles, modifierConfigurationPaie, entrepriseSelectionnee } = useDonnees();
+  const peutGererEntreprise = entrepriseSelectionnee?.peutGerer !== false;
   const [agentPaieAConfigurer, setAgentPaieAConfigurer] = useState<string | null>(null);
   const [selectedRegime, setSelectedRegime] = useState("Tous");
 
@@ -59,6 +61,7 @@ export default function PaiePage() {
 
   const exporterPaie = () => {
     const fileName = "paie-s30.csv";
+    memoriserEntreprisePourFichier(fileName, entrepriseSelectionnee?.id);
     const lignes = [
       ["Agent", "Salaire de base", "Heures supplémentaires", "Montant HS", "Inclure HS", "Salaire total", "Primes"],
       ...lignesPaie.map(({ agent, resultatSemaine, resultatPaie }) => [
@@ -97,16 +100,18 @@ export default function PaiePage() {
             <Download className="w-4 h-4 text-gray-500" />
             Exporter Paie Excel
           </button>
-          <button
+          {peutGererEntreprise && <button
             type="button"
             onClick={() => setPaieValidee((validee) => !validee)}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1c6943] hover:bg-[#155435] shadow-sm transition-colors"
           >
             <CheckCircle2 className="w-4 h-4 text-white" />
             {paieValidee ? "Paie validée" : "Valider la paie"}
-          </button>
+          </button>}
         </div>
       </div>
+
+      {!peutGererEntreprise && <div className="fipa-card-enter rounded-[24px] border border-indigo-100 bg-indigo-50/70 px-5 py-4 text-sm text-[#264387] shadow-sm">Paie en consultation seule : les montants et les paramètres sont visibles, mais aucune configuration ne peut être modifiée pour cette entreprise.</div>}
 
       {/* Bandeau d'information requis */}
       <div className="bg-blue-50/80 border border-blue-200 rounded-xl p-4 flex items-start gap-3 text-xs text-[#264387]">
@@ -222,14 +227,14 @@ export default function PaiePage() {
                       {paieDefinie ? formatFCFA(resultatPaie.salaireTotal) : <span className="font-sans text-xs text-gray-400">Paie non définie</span>}
                     </td>
                     <td className="py-4 px-6 text-right">
-                      <button
+                      {peutGererEntreprise ? <button
                         type="button"
                         onClick={() => setAgentPaieAConfigurer(agent.id)}
                         className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-[#264387] hover:bg-blue-50"
                       >
                         <Settings2 className="h-3.5 w-3.5" />
                         {paieDefinie ? "Modifier" : "Configurer"}
-                      </button>
+                      </button> : <span className="text-xs font-semibold text-gray-400">Consultation</span>}
                     </td>
                   </tr>
                 );
@@ -239,7 +244,7 @@ export default function PaiePage() {
         </div>
       </div>
 
-      <ModalConfigurationPaie
+      {peutGererEntreprise && <ModalConfigurationPaie
         isOpen={agentPaieAConfigurer !== null}
         agent={agentsEntreprise.find((agent) => agent.id === agentPaieAConfigurer) ?? null}
         onClose={() => setAgentPaieAConfigurer(null)}
@@ -248,7 +253,7 @@ export default function PaiePage() {
             modifierConfigurationPaie(agentPaieAConfigurer, salaireBaseMensuel, inclureHeuresSupDansPaie, primes);
           }
         }}
-      />
+      />}
     </div>
   );
 }

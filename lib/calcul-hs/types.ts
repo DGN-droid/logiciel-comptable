@@ -49,6 +49,32 @@ export type CategorieHeure =
   | "jourFerie" 
   | "nuitFerie";
 
+/** Origine métier de la date réelle d'un segment de travail. */
+export type OrigineHeure =
+  | "dimanche"
+  | "ferie_declare"
+  | "ferie_calendrier"
+  | "ouvre";
+
+export type PeriodeHeure = "jour" | "nuit";
+
+/** Segment découpé selon sa date calendaire réelle et sa période jour/nuit. */
+export interface SegmentHeureReelle {
+  datePlanning: string;
+  dateReelle: string;
+  heureDebut: string;
+  heureFin: string;
+  heures: number;
+  periode: PeriodeHeure;
+  categorie: CategorieHeure;
+  origine: OrigineHeure;
+  heuresNormales: number;
+  heuresSupplementaires: number;
+  taux?: number;
+  tranche?: 1 | 2;
+  explication?: string;
+}
+
 export interface RepartitionHeures {
   jourOuvre: number;
   nuitOuvre: number;
@@ -84,5 +110,7 @@ export interface ResultatSemaine {
     repartitionHeuresSupplementaires: RepartitionHeures;
     heuresSupJourOuvreTranche1: number;
     heuresSupJourOuvreTranche2: number;
+    /** Détail réel utilisé par l'audit : date, période, origine et taux. */
+    segmentsReels?: SegmentHeureReelle[];
   }[];
 }

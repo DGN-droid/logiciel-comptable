@@ -45,6 +45,8 @@ export default function AgentsPage() {
     ...agentsEntreprise.map((agent) => agent.poste.trim()),
   ].filter(Boolean))).sort();
   const regimesPourAjout = Array.from(new Set(agentsEntreprise.map((agent) => agent.libelleRegime.trim()).filter(Boolean))).sort();
+  const peutGererEntreprise = entrepriseSelectionnee?.peutGerer !== false;
+  const peutVoirDetailsEntreprise = entrepriseSelectionnee?.peutVoirDetails !== false;
 
   const agentsFiltres = agentsEntreprise.filter((agent) => {
     const matchSearch =
@@ -67,6 +69,13 @@ export default function AgentsPage() {
           <p className="mt-1 text-sm text-gray-600 font-medium">
             Entreprise : {entrepriseSelectionnee?.nom ?? "Aucune entreprise"}
           </p>
+          {entrepriseSelectionnee?.createurNom && (
+            <p className="mt-1 text-xs text-gray-500">
+              Créée par : {entrepriseSelectionnee.createurNom}
+              {entrepriseSelectionnee.createurEmail ? ` · ${entrepriseSelectionnee.createurEmail}` : ""}
+              {entrepriseSelectionnee.utilisateurAssigneNom ? ` · Responsable : ${entrepriseSelectionnee.utilisateurAssigneNom}` : ""}
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-3">
           <button
@@ -77,14 +86,16 @@ export default function AgentsPage() {
             <Building2 className="h-4 w-4" />
             Nouvelle entreprise
           </button>
-          <button
-            type="button"
-            onClick={() => setIsModalOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1c6943] hover:bg-[#155435] shadow-sm transition-colors"
-          >
-            <UserPlus className="w-4 h-4 text-white" />
-            Ajouter un agent
-          </button>
+          {peutGererEntreprise && (
+            <button
+              type="button"
+              onClick={() => setIsModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1c6943] hover:bg-[#155435] shadow-sm transition-colors"
+            >
+              <UserPlus className="w-4 h-4 text-white" />
+              Ajouter un agent
+            </button>
+          )}
         </div>
       </div>
 
@@ -98,7 +109,11 @@ export default function AgentsPage() {
             onChange={(event) => setEntrepriseSelectionneeId(event.target.value)}
             className="bg-transparent font-semibold text-gray-900 focus:outline-none cursor-pointer"
           >
-            {entreprises.map((entreprise) => <option key={entreprise.id} value={entreprise.id}>{entreprise.nom}</option>)}
+            {entreprises.map((entreprise) => (
+              <option key={entreprise.id} value={entreprise.id}>
+                {entreprise.nom}{entreprise.peutVoirDetails === false && entreprise.createurNom ? ` — créée par ${entreprise.createurNom}` : ""}
+              </option>
+            ))}
           </select>
         </div>
         <div className="relative w-full md:w-96">
@@ -129,6 +144,33 @@ export default function AgentsPage() {
           </div>
         </div>
       </div>
+
+      {!peutVoirDetailsEntreprise && (
+        <div className="fipa-card-enter rounded-[24px] border border-blue-100 bg-blue-50/70 px-5 py-4 text-sm text-[#264387] shadow-sm">
+          Cette entreprise est visible en aperçu uniquement. Les agents et les détails ne sont pas accessibles avec votre niveau actuel.
+        </div>
+      )}
+
+      {!peutVoirDetailsEntreprise && entrepriseSelectionnee && (
+        <section className="fipa-card-enter rounded-[26px] border border-gray-100 bg-white p-6 shadow-sm">
+          <div className="mb-4 flex items-center justify-between gap-3">
+            <div><h2 className="font-semibold text-gray-900">Résumé de l’entreprise</h2><p className="mt-1 text-xs text-gray-500">Informations visibles sans accès aux données détaillées.</p></div>
+            <Building2 className="h-5 w-5 text-[#1c6943]" />
+          </div>
+          <div className="grid gap-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-gray-400">Entreprise</p><p className="mt-1 font-semibold text-gray-900">{entrepriseSelectionnee.nom}</p></div>
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-gray-400">Créée par</p><p className="mt-1 font-semibold text-gray-900">{entrepriseSelectionnee.createurNom ?? "Non renseigné"}</p><p className="text-xs text-gray-500">{entrepriseSelectionnee.createurEmail ?? "E-mail non renseigné"}</p></div>
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-gray-400">Responsable</p><p className="mt-1 font-semibold text-gray-900">{entrepriseSelectionnee.utilisateurAssigneNom ?? "Aucune affectation"}</p></div>
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-gray-400">Accès</p><p className="mt-1 font-semibold text-[#264387]">Aperçu uniquement</p></div>
+          </div>
+        </section>
+      )}
+
+      {peutVoirDetailsEntreprise && !peutGererEntreprise && (
+        <div className="fipa-card-enter rounded-[24px] border border-indigo-100 bg-indigo-50/70 px-5 py-4 text-sm text-[#264387] shadow-sm">
+          Consultation seule : vous pouvez consulter les agents, mais aucune modification n’est autorisée sur cette entreprise.
+        </div>
+      )}
 
       {/* 2. Tableau des agents */}
       <div className="fipa-card-enter overflow-hidden rounded-[26px] border border-gray-100 bg-white shadow-sm transition-shadow duration-300 hover:shadow-md">
@@ -207,20 +249,10 @@ export default function AgentsPage() {
                     </td>
                     <td className="py-3.5 px-6 text-right">
                       <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          className="p-1.5 text-gray-400 hover:text-[#264387] hover:bg-blue-50 rounded-lg transition-colors"
-                          title="Modifier (factice)"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                          title="Désactiver (factice)"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {peutGererEntreprise && <>
+                          <button type="button" className="p-1.5 text-gray-400 hover:text-[#264387] hover:bg-blue-50 rounded-lg transition-colors" title="Modifier (factice)"><Pencil className="w-4 h-4" /></button>
+                          <button type="button" className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors" title="Désactiver (factice)"><Trash2 className="w-4 h-4" /></button>
+                        </>}
                       </div>
                     </td>
                   </tr>

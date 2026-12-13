@@ -9,6 +9,15 @@ export interface ReglesMajoration {
   dateEffet: string;
 }
 
+function dateLocaleAujourdHuiISO() {
+  const maintenant = new Date();
+  return [
+    String(maintenant.getFullYear()).padStart(4, "0"),
+    String(maintenant.getMonth() + 1).padStart(2, "0"),
+    String(maintenant.getDate()).padStart(2, "0"),
+  ].join("-");
+}
+
 export const REGLES_MAJORATION_PAR_DEFAUT: ReglesMajoration = {
   seuilHeuresTranche1JourOuvre: 8,
   tauxJourOuvreTranche1: 12,
@@ -17,5 +26,5 @@ export const REGLES_MAJORATION_PAR_DEFAUT: ReglesMajoration = {
   tauxJourFerie: 50,
   tauxNuitFerie: 100,
   libelleVersion: "R-STANDARD-V1",
-  dateEffet: new Date().toISOString().slice(0, 10),
+  dateEffet: dateLocaleAujourdHuiISO(),
 };

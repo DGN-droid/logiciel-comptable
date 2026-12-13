@@ -69,7 +69,6 @@ interface ModalEditCelluleProps {
 
 const statuts: Array<{ value: StatutSuiviJour; label: string; description: string }> = [
   { value: "a_renseigner", label: "À renseigner", description: "La journée n’a pas encore été contrôlée" },
-  { value: "en_cours", label: "En cours", description: "La journée n’est pas encore terminée" },
   { value: "valide", label: "Journée validée", description: "Les heures ont été vérifiées" },
   { value: "absent", label: "Absent", description: "Aucune heure travaillée ce jour" },
 ];
