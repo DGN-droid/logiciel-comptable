@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type MouseEvent } from "react";
 import { ArrowDownToLine, ArrowUpFromLine, CheckCircle2, FileCode2, FileSpreadsheet, FileText, Info, Loader2, UploadCloud, X } from "lucide-react";
 import * as XLSX from "xlsx-js-style";
 import { useDonnees, type AgentCreationInput, type PlanningCreationInput } from "@/contexts/DonneesContext";
@@ -9,22 +9,47 @@ import { telechargerExcel, type ExcelCell } from "@/lib/export-excel";
 import { envoyerFichierVersNeon } from "@/lib/fichiers-client";
 import { memoriserFichierGenere } from "@/lib/fichiers-generes";
 import { enregistrerFichierDansDossierLocal, sauvegarderFichierImporteLocalement } from "@/lib/stockage-local";
+import { lireClasseurExcel } from "@/lib/import-excel";
+import { demarrerImport, lireHistoriqueImports, mettreAJourImport, type ImportCompanySummary, type ImportHistoryItem } from "@/lib/imports-client";
 import ModalNouvelleEntreprise from "@/components/ModalNouvelleEntreprise";
 import type { Entreprise } from "@/lib/donnees-mock";
 
 type PreviewRow = string[];
+
+interface ImportCompanyPreview {
+  key: string;
+  nom: string;
+  secteurActivite: string;
+  agents: AgentCreationInput[];
+  plannings: PlanningCreationInput[];
+  rows: PreviewRow[];
+  roles: string[];
+  horairesDetectes: number;
+}
 
 interface ImportPreview {
   fileName: string;
   format: string;
   headers: string[];
   rows: PreviewRow[];
+  entreprises: ImportCompanyPreview[];
   entreprise: string;
+  secteurActivite: string;
   agents: AgentCreationInput[];
   plannings: PlanningCreationInput[];
   roles: string[];
   horairesDetectes: number;
   reglesIgnorees: string[];
+  validationIssues: ImportValidationIssue[];
+}
+
+interface ImportValidationIssue {
+  severity: "info" | "warning" | "error";
+  code: string;
+  message: string;
+  company?: string;
+  agent?: string;
+  rowNumber?: number;
 }
 
 const joursOuvres = ["lun", "mar", "mer", "jeu", "ven"] as const;
@@ -33,10 +58,11 @@ function normaliser(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
 
-type ChampImport = "entreprise" | "agent" | "matricule" | "poste" | "regime" | "duree" | "salaire" | "statut" | "date" | "debut" | "fin";
+type ChampImport = "entreprise" | "secteur" | "agent" | "matricule" | "poste" | "regime" | "duree" | "salaire" | "statut" | "date" | "debut" | "fin";
 
 const dictionnaireImport: Record<ChampImport, string[]> = {
   entreprise: ["entreprise", "societe", "raison sociale", "nom de la societe", "organisation", "company", "organization", "employeur"],
+  secteur: ["secteur", "secteur activite", "secteuractivite", "secteur d activite", "secteur d'activite", "secteur_d_activite", "activite", "activite principale", "domaine", "domaine activite", "domaine d activite", "business sector", "industry", "industry sector"],
   agent: ["agent", "nom complet", "nom et prenom", "identite", "identite complete", "employe", "salarie", "personnel", "collaborateur", "travailleur", "full name", "employee name", "worker", "staff"],
   matricule: ["matricule", "id agent", "identifiant agent", "identifiant", "code agent", "code personnel", "numero personnel", "no personnel", "no salarie", "employee id", "worker id", "registration number"],
   poste: ["poste", "poste occupe", "intitule du poste", "intitule", "fonction", "fonction exercee", "emploi", "emploi occupe", "metier", "profession", "role", "role du salarie", "qualification", "designation", "position", "titre", "job title", "occupation", "job", "title"],
@@ -71,6 +97,15 @@ function trouverColonneImport(headers: string[], champ: ChampImport) {
     }
   }
   return meilleurIndex;
+}
+
+function cleValeur(value: string) {
+  return normaliser(value).replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function ajouterProbleme(problemes: ImportValidationIssue[], probleme: ImportValidationIssue) {
+  if (problemes.some((item) => item.code === probleme.code && item.company === probleme.company && item.agent === probleme.agent && item.rowNumber === probleme.rowNumber)) return;
+  problemes.push(probleme);
 }
 
 function echapperXml(value: string) {
@@ -138,6 +173,40 @@ function convertirTexte(text: string): { headers: string[]; data: PreviewRow[] }
 }
 
 function convertirXml(text: string) {
+  if (typeof DOMParser !== "undefined") {
+    const document = new DOMParser().parseFromString(text, "application/xml");
+    const erreurXml = document.getElementsByTagName("parsererror").length > 0;
+    if (!erreurXml) {
+      const headers = ["Entreprise", "Secteur d'activité", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut"];
+      const lireValeur = (node: Element, noms: string[]) => {
+        const attribut = Array.from(node.attributes).find((attribute) => noms.some((nom) => normaliser(attribute.name) === normaliser(nom)));
+        if (attribut?.value?.trim()) return attribut.value.trim();
+        const descendant = Array.from(node.getElementsByTagName("*")).find((element) => noms.some((nom) => normaliser(element.tagName) === normaliser(nom)));
+        return descendant?.textContent?.trim() ?? "";
+      };
+      const lignes: PreviewRow[] = [];
+      const entreprisesXml = Array.from(document.getElementsByTagName("entreprise"));
+      for (const entrepriseNode of entreprisesXml) {
+        const nomEntreprise = lireValeur(entrepriseNode, ["nom", "nom entreprise", "raison sociale", "entreprise"]);
+        const secteur = lireValeur(entrepriseNode, ["secteur", "secteur activite", "secteurActivite", "activite", "domaine"]);
+        const agentsXml = Array.from(entrepriseNode.getElementsByTagName("agent"));
+        for (const agentNode of agentsXml) {
+          lignes.push([
+            nomEntreprise,
+            secteur,
+            lireValeur(agentNode, ["nom", "nom complet", "agent", "employe"]),
+            lireValeur(agentNode, ["matricule", "identifiant", "id"]),
+            lireValeur(agentNode, ["poste", "fonction", "role", "emploi", "metier"]),
+            lireValeur(agentNode, ["regime", "categorie", "equivalence", "libelle regime"]),
+            lireValeur(agentNode, ["duree", "duree hebdomadaire", "heures hebdo"]),
+            lireValeur(agentNode, ["salaire", "salaire mensuel", "remuneration"]),
+            lireValeur(agentNode, ["statut", "etat"]),
+          ]);
+        }
+      }
+      if (lignes.length > 0) return { headers, data: lignes };
+    }
+  }
   const pairs = Array.from(text.matchAll(/<([A-Za-z_][\w:.-]*)[^>]*>([^<]*)<\/\1>/g))
     .map((match) => [match[1].split(":").pop() ?? match[1], match[2].trim()])
     .filter((pair) => pair[1]);
@@ -146,6 +215,8 @@ function convertirXml(text: string) {
 
 function convertirTexteRobuste(text: string): { headers: string[]; data: PreviewRow[] } {
   const lignes = text.replace(/\r/g, "").split("\n").map((ligne) => ligne.replace(/\u00a0/g, " ").trim()).filter(Boolean);
+  const tableauAvecEntetes = convertirLignesTableauAvecEntetes(lignes);
+  if (tableauAvecEntetes) return tableauAvecEntetes;
   const debutAgents = lignes.findIndex((ligne, index) => {
     const suivant = normaliser(lignes[index + 1] ?? "");
     const suivantDeux = normaliser(lignes[index + 2] ?? "");
@@ -158,9 +229,20 @@ function convertirTexteRobuste(text: string): { headers: string[]; data: Preview
       const valeurs = lignes.slice(debutAgents + headers.length);
       const data: PreviewRow[] = [];
       for (let index = 0; index + headers.length <= valeurs.length; index += headers.length) {
-        if (normaliser(valeurs[index] ?? "") === "planning") break;
         const ligne = valeurs.slice(index, index + headers.length);
-        if (ligne.some(Boolean)) data.push(ligne);
+        const premièreCellule = normaliser(ligne[0] ?? "");
+        const dernièreCellule = normaliser(ligne[headers.length - 1] ?? "");
+        if (premièreCellule === "planning") break;
+        // Les documents paginés répètent souvent les en-têtes au début de chaque page.
+        // Ils ne doivent jamais devenir une ligne d'agent ni décaler les colonnes suivantes.
+        const estEnteteRepete = premièreCellule === "entreprise"
+          && ligne.some((cellule) => /agent|employe|personnel/.test(normaliser(cellule)))
+          && ligne.some((cellule) => /matricule|identifiant|code/.test(normaliser(cellule)))
+          && ligne.some((cellule) => /statut|status|etat/.test(normaliser(cellule)));
+        if (estEnteteRepete) continue;
+        const matriculePresent = ligne.some((cellule) => /^\d{3,12}$/.test(cellule.replace(/\s/g, "")));
+        const statutPresent = /^(actif|inactif|active|inactive)$/.test(dernièreCellule);
+        if (ligne.some(Boolean) && matriculePresent && statutPresent) data.push(ligne);
       }
       if (data.length > 0) return { headers, data };
     }
@@ -169,12 +251,55 @@ function convertirTexteRobuste(text: string): { headers: string[]; data: Preview
   return pdfRows ?? convertirTexte(text);
 }
 
+function convertirLignesTableauAvecEntetes(lignes: string[]): { headers: string[]; data: PreviewRow[] } | null {
+  const normalisees = lignes.map(normaliser);
+  const debut = normalisees.findIndex((ligne, index) =>
+    ligne === "entreprise" && normalisees.slice(index + 1, index + 15).some((valeur) => /agent|nom complet|employe|personnel|salarie/.test(valeur)),
+  );
+  if (debut < 0) return null;
+
+  const entetesAttendues = [
+    { nom: "Entreprise", test: (valeur: string) => valeur === "entreprise" || /raison sociale|employeur/.test(valeur) },
+    { nom: "Secteur d'activité", test: (valeur: string) => /secteur|activite|domaine/.test(valeur) },
+    { nom: "Agent / nom complet", test: (valeur: string) => /agent|nom complet|employe|personnel|salarie/.test(valeur) },
+    { nom: "Matricule", test: (valeur: string) => /matricule|identifiant|immatriculation|code personnel/.test(valeur) },
+    { nom: "Poste / fonction", test: (valeur: string) => /poste|role|fonction|emploi|metier|qualification|designation/.test(valeur) },
+    { nom: "Régime / catégorie", test: (valeur: string) => /regime|categorie|equivalence|classification|convention/.test(valeur) },
+    { nom: "Durée hebdomadaire", test: (valeur: string) => /duree|volume horaire|heures hebdo|temps de travail/.test(valeur) },
+    { nom: "Salaire mensuel", test: (valeur: string) => /salaire|remuneration|paie|montant mensuel/.test(valeur) },
+    { nom: "Statut", test: (valeur: string) => /statut|etat|status/.test(valeur) },
+  ];
+  const positions: number[] = [];
+  let rechercheAPartirDe = debut;
+  for (const entete of entetesAttendues) {
+    const position = normalisees.findIndex((valeur, index) => index >= rechercheAPartirDe && index < debut + 18 && entete.test(valeur));
+    if (position < 0) break;
+    positions.push(position);
+    rechercheAPartirDe = position + 1;
+  }
+  if (positions.length < 6 || positions[positions.length - 1] <= debut) return null;
+  const largeur = positions.length;
+  const finEntetes = positions[positions.length - 1] + 1;
+  const headers = entetesAttendues.slice(0, largeur).map((entete) => entete.nom);
+  const valeurs = lignes.slice(finEntetes);
+  const data: PreviewRow[] = [];
+  for (let index = 0; index + largeur <= valeurs.length; index += largeur) {
+    const ligne = valeurs.slice(index, index + largeur).map((valeur) => valeur.trim());
+    const normalisee = ligne.map(normaliser);
+    if (!ligne.some(Boolean)) continue;
+    if (normalisee[0] === "entreprise" || normalisee.some((valeur) => valeur === "agent" && normalisee.includes("matricule"))) continue;
+    const matricule = ligne[3] ?? "";
+    const statut = ligne[largeur - 1] ?? "";
+    if (!/\d{3,12}/.test(matricule.replace(/\s/g, "")) || !/^(actif|inactif|active|inactive)$/i.test(statut)) continue;
+    data.push(ligne);
+  }
+  return data.length > 0 ? { headers, data } : null;
+}
+
 function convertirLignesPdfAgents(lignes: string[]): { headers: string[]; data: PreviewRow[] } | null {
-  const enteteIndex = lignes.findIndex((ligne) => {
-    const valeur = normaliser(ligne);
-    return valeur.includes("entreprise") && valeur.includes("agent") && valeur.includes("matricule") && valeur.includes("poste") && valeur.includes("statut");
-  });
-  if (enteteIndex < 0) return null;
+  // Certains PDF séparent les intitulés de colonnes sur plusieurs lignes ou
+  // les répètent différemment à chaque page. Les lignes d'agents, elles, sont
+  // suffisamment identifiables par le matricule et le statut final.
   const candidates = lignes.filter((ligne) => /\b(actif|inactif)\s*$/i.test(ligne) && /\b\d{5,8}\b/.test(ligne));
   if (candidates.length === 0) return null;
   const prefixes = candidates.map((ligne) => {
@@ -182,16 +307,44 @@ function convertirLignesPdfAgents(lignes: string[]): { headers: string[]; data: 
     const matricule = withoutStatus.match(/\b\d{5,8}\b/);
     return matricule ? withoutStatus.slice(0, matricule.index).trim().split(/\s+/) : [];
   }).filter((prefix) => prefix.length > 0);
-  const reference = prefixes[0] ?? [];
-  let companyTokens: string[] = [];
-  for (let length = 1; length <= reference.length; length += 1) {
-    const candidate = reference.slice(0, length).join(" ");
-    const occurrences = prefixes.filter((prefix) => prefix.slice(0, length).join(" ") === candidate).length;
-    if (occurrences / prefixes.length >= 0.8) companyTokens = reference.slice(0, length);
+  const seuilPrefixe = Math.max(2, Math.ceil(prefixes.length * 0.01));
+  const frequences = new Map<string, number>();
+  for (const prefix of prefixes) {
+    for (let length = 1; length <= Math.min(prefix.length, 5); length += 1) {
+      const cle = prefix.slice(0, length).join(" ");
+      frequences.set(cle, (frequences.get(cle) ?? 0) + 1);
+    }
   }
-  const company = companyTokens.length >= 2 ? companyTokens.join(" ") : "";
-  const headers = ["Entreprise", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut"];
-  const data = candidates.flatMap((ligne) => {
+  const trouverEntreprise = (prefix: string[]) => {
+    let resultat = "";
+    let meilleureFrequence = 0;
+    const longueurMinimum = prefix.length >= 2 ? 2 : 1;
+    for (let length = longueurMinimum; length <= Math.min(prefix.length, 5); length += 1) {
+      const cle = prefix.slice(0, length).join(" ");
+      const frequence = frequences.get(cle) ?? 0;
+      // Quand le PDF contient « entreprise + secteur + agent », le préfixe
+      // avec le secteur a la même fréquence que le nom de l’entreprise.
+      // On conserve alors le préfixe le plus court pour ne pas mélanger les
+      // deux colonnes.
+      if (frequence >= seuilPrefixe && frequence > meilleureFrequence) {
+        resultat = cle;
+        meilleureFrequence = frequence;
+      }
+    }
+    if (!resultat && prefix.length > 0) {
+      const premierMot = prefix[0];
+      if ((frequences.get(premierMot) ?? 0) >= seuilPrefixe) resultat = premierMot;
+    }
+    // Pour un PDF très court, il n’y a pas assez de répétitions pour établir
+    // une fréquence. Les modèles FIPA placent néanmoins le nom de l’entreprise
+    // avant le secteur et le nom de l’agent : on conserve alors les deux
+    // premiers mots comme meilleur repère disponible.
+    if (!resultat && prefixes.length === 1 && prefix.length >= 5) resultat = prefix.slice(0, 2).join(" ");
+    return resultat;
+  };
+  const entrepriseParLigne = prefixes.map(trouverEntreprise);
+  const headers = ["Entreprise", "Secteur d'activité", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut"];
+  const data = candidates.flatMap((ligne, ligneIndex) => {
     const statusMatch = ligne.match(/\b(actif|inactif)\s*$/i);
     if (!statusMatch) return [];
     const status = statusMatch[1][0].toUpperCase() + statusMatch[1].slice(1).toLowerCase();
@@ -199,7 +352,10 @@ function convertirLignesPdfAgents(lignes: string[]): { headers: string[]; data: 
     const matriculeMatch = withoutStatus.match(/\b\d{5,8}\b/);
     if (!matriculeMatch || matriculeMatch.index === undefined) return [];
     const prefix = withoutStatus.slice(0, matriculeMatch.index).trim();
-    const agent = company && prefix.startsWith(`${company} `) ? prefix.slice(company.length).trim() : prefix;
+    const company = entrepriseParLigne[ligneIndex] ?? "";
+    const restePrefixe = company && prefix.startsWith(`${company} `) ? prefix.slice(company.length).trim().split(/\s+/) : [];
+    const secteur = restePrefixe.length > 1 ? restePrefixe.shift() ?? "" : "";
+    const agent = restePrefixe.length > 0 ? restePrefixe.join(" ") : prefix;
     const afterMatricule = withoutStatus.slice(matriculeMatch.index + matriculeMatch[0].length).trim();
     const dureeMatch = afterMatricule.match(/\b((?:2[0-9]|3[0-9]|4[0-9]|5[0-9]|60)(?:[.,]\d+)?)\s*(?:h|heures?|hrs?)?\b/i);
     if (!dureeMatch || dureeMatch.index === undefined) return [];
@@ -208,27 +364,9 @@ function convertirLignesPdfAgents(lignes: string[]): { headers: string[]; data: 
     const regime = regimeMatch?.[1] ?? "Standard";
     const poste = (regimeMatch ? roleRegime.slice(0, regimeMatch.index).trim() : roleRegime) || "Administratif";
     const salaire = afterMatricule.slice(dureeMatch.index + dureeMatch[0].length).match(/\b[\d\s.,]+\b/)?.[0]?.trim() ?? "";
-    return [[company, agent, matriculeMatch[0], poste, regime, `${dureeMatch[1]} h`, salaire, status]];
+    return [[company, secteur, agent, matriculeMatch[0], poste, regime, `${dureeMatch[1]} h`, salaire, status]];
   });
   return data.length > 0 ? { headers, data } : null;
-}
-
-function extraireSectionFeuille(rows: unknown[][], type: "agents" | "planning") {
-  const lignes = rows.map((row) => row.map((cell) => String(cell ?? "").trim()));
-  const headerIndex = lignes.findIndex((row) => {
-    const texte = normaliser(row.join(" "));
-    if (type === "agents") return /matricule|identifiant|immatriculation|code personnel|numero personnel/.test(texte) && /poste|role|fonction|emploi|metier|profession|intitule|designation|qualification|duree|semaine|volume horaire/.test(texte);
-    return /date/.test(texte) && /heure.*debut|debut/.test(texte) && /heure.*fin|fin/.test(texte);
-  });
-  if (headerIndex < 0) return { headers: ["Contenu"], data: [] as PreviewRow[] };
-  const headers = lignes[headerIndex].filter(Boolean);
-  const data: PreviewRow[] = [];
-  for (const row of lignes.slice(headerIndex + 1)) {
-    if (!row.some(Boolean)) break;
-    if (normaliser(row.join(" ")).includes("matricule") && type === "agents") break;
-    data.push(headers.map((_, index) => row[index] ?? ""));
-  }
-  return { headers, data };
 }
 
 function valeurDansLigne(headers: string[], row: PreviewRow, candidats: string[]) {
@@ -280,6 +418,7 @@ function normaliserDateImport(value: string) {
 
 function extrairePlanningsDepuisTable(headers: string[], rows: PreviewRow[]): PlanningCreationInput[] {
   const agentIndex = trouverColonneImport(headers, "agent");
+  const entrepriseIndex = trouverColonneImport(headers, "entreprise");
   const dateIndex = trouverColonneImport(headers, "date");
   const debutIndex = trouverColonneImport(headers, "debut");
   const finIndex = trouverColonneImport(headers, "fin");
@@ -289,7 +428,10 @@ function extrairePlanningsDepuisTable(headers: string[], rows: PreviewRow[]): Pl
     const date = normaliserDateImport(row[dateIndex] ?? "");
     const heureDebut = normaliserHeureImport(row[debutIndex] ?? "");
     const heureFin = normaliserHeureImport(row[finIndex] ?? "");
-    return agentNomComplet && date && heureDebut && heureFin ? [{ agentNomComplet, date, heureDebut, heureFin }] : [];
+    const entrepriseNom = entrepriseIndex >= 0 ? row[entrepriseIndex]?.trim() ?? "" : "";
+    return agentNomComplet && date && heureDebut && heureFin
+      ? [{ agentNomComplet, date, heureDebut, heureFin, ...(entrepriseNom ? { entrepriseNom } : {}) }]
+      : [];
   });
 }
 
@@ -381,21 +523,37 @@ function extraireAgentsDepuisTexte(text: string): { headers: string[]; rows: Pre
   return { headers, rows, agents };
 }
 
-function analyserDonnees(fileName: string, format: string, headers: string[], rows: PreviewRow[], fullText: string, horairesOverride?: number, plannings: PlanningCreationInput[] = []): ImportPreview {
+async function analyserDonnees(fileName: string, format: string, headers: string[], rows: PreviewRow[], fullText: string, horairesOverride?: number, plannings: PlanningCreationInput[] = [], onProgress: ImportProgressCallback = () => undefined): Promise<ImportPreview> {
   const entrepriseIndex = headers.findIndex((header) => /entreprise|societe|société|employeur/i.test(normaliser(header)));
   const companyFromCell = entrepriseIndex >= 0 ? rows.map((row) => row[entrepriseIndex]).find(Boolean) : "";
   const companyFromText = fullText.match(/(?:entreprise|société|societe|employeur)\s*[:=-]\s*([^\n;|]+)/i)?.[1]?.trim() ?? "";
   const companyFromTitle = fullText.match(/^\s*\d+\s+(.+?)\s+Entreprise\b/i)?.[1]?.trim()
     ?? fullText.match(/Export de\s+(.+?)(?:\s+Entreprise|\n|$)/i)?.[1]?.trim()
     ?? "";
-  const entreprise = companyFromCell || companyFromText || companyFromTitle || "";
+  const companyFromXml = fullText.match(/<entreprise\b[^>]*\bnom\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() ?? "";
+  const entreprise = companyFromCell || companyFromText || companyFromXml || companyFromTitle || "";
+  const secteurIndex = trouverColonneImport(headers, "secteur");
+  const secteurFromCell = secteurIndex >= 0
+    ? rows.map((row) => row[secteurIndex]?.trim() ?? "").find((value) => value && !dictionnaireImport.secteur.some((alias) => normaliser(value) === normaliser(alias))) ?? ""
+    : "";
+  const secteurPair = rows.find((row) => row.length >= 2 && dictionnaireImport.secteur.some((alias) => scoreEnteteImport(row[0] ?? "", alias) >= 80));
+  const secteurFromPair = secteurPair?.[1]?.trim() ?? "";
+  const secteurFromAttribute = fullText.match(/<entreprise\b[^>]*\b(?:secteur|secteur[_-]?activite|secteurdactivite)\s*=\s*["']([^"']+)["']/i)?.[1]?.trim() ?? "";
+  const secteurFromText = fullText.match(/(?:secteur|activite|activité|activitÃ©|domaine)[^\n:=-]{0,40}[:=-]\s*([^\n;|]+)/i)?.[1]?.trim() ?? "";
+  const lignesPourSecteur = fullText.replace(/\r/g, "").split("\n").map((ligne) => ligne.trim()).filter(Boolean);
+  const secteurLabelIndex = lignesPourSecteur.findIndex((ligne) => /^(secteur|secteur d.activite|secteur d.activitÃ©|activite|activité|domaine d.activite|domaine d.activitÃ©)$/i.test(normaliser(ligne)));
+  const secteurFromLigne = secteurLabelIndex >= 0 ? (lignesPourSecteur[secteurLabelIndex + 1] ?? "") : "";
+  const secteurActivite = secteurFromCell || secteurFromPair || secteurFromAttribute || secteurFromText || secteurFromLigne;
   const agentIndex = headers.findIndex((header) => /nom.?complet|agent|employe|employé|personnel/i.test(normaliser(header)));
   const hasMatriculeHeader = headers.some((header) => /matricule|identifiant|immatriculation|id\b/i.test(normaliser(header)));
   const dictionnaireAgentIndex = hasMatriculeHeader ? trouverColonneImport(headers, "agent") : -1;
   const flexibleAgentIndex = dictionnaireAgentIndex >= 0 ? dictionnaireAgentIndex : agentIndex >= 0 ? agentIndex : headers.findIndex((header) => hasMatriculeHeader && /^(nom|identite|identite complete|personnel|collaborateur|salarie)$/i.test(normaliser(header)));
-  const agentsFromRows = rows.reduce<AgentCreationInput[]>((result, row, index) => {
-      const nom = flexibleAgentIndex >= 0 ? row[flexibleAgentIndex]?.trim() : "";
-      if (!nom || /^(nom|agent|personnel)$/i.test(nom)) return result;
+  const lignesAgents: Array<{ agent: AgentCreationInput; row: PreviewRow }> = [];
+  const agentsFromRows: AgentCreationInput[] = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const nom = flexibleAgentIndex >= 0 ? row[flexibleAgentIndex]?.trim() : "";
+    if (nom && !/^(nom|agent|personnel)$/i.test(nom)) {
       const dureeText = valeurDansLigne(headers, row, ["duree", "durée", "semaine", "heures hebdo"]);
       const duree = Number((dureeText.match(/[0-9]+(?:[.,][0-9]+)?/)?.[0] ?? "40").replace(",", "."));
       const poste = valeurDansLigne(headers, row, ["poste", "role", "rôle", "fonction"]) || "Administratif";
@@ -403,7 +561,7 @@ function analyserDonnees(fileName: string, format: string, headers: string[], ro
       const matricule = valeurDansLigne(headers, row, ["matricule", "identifiant", "id"]) || `IMP-${index + 1}`;
       const salaireText = valeurDansLigne(headers, row, ["salaire", "paie"]);
       const salaire = Number(salaireText.replace(/[^0-9.,]/g, "").replace(",", "."));
-      result.push({
+      const agent: AgentCreationInput = {
         nomComplet: nom,
         matricule,
         poste,
@@ -414,50 +572,180 @@ function analyserDonnees(fileName: string, format: string, headers: string[], ro
         inclureHeuresSupDansPaie: null,
         statut: /inactif|inactif|absent/i.test(row.join(" ")) ? "Inactif" : "Actif",
         joursTravail: [...joursOuvres],
-      });
-      return result;
-    }, []);
+      };
+      agentsFromRows.push(agent);
+      lignesAgents.push({ agent, row });
+    }
+    if (index % 250 === 0) {
+      onProgress(76 + Math.min(10, Math.round((index / Math.max(rows.length, 1)) * 10)), "Vérification des agents et des horaires…");
+      await laisserRespirerLeNavigateur();
+    }
+  }
   const fallback = agentsFromRows.length === 0 ? extraireAgentsDepuisTexte(fullText) : { headers, rows: [], agents: [] };
-  const agents = agentsFromRows.length > 0 ? agentsFromRows : fallback.agents;
   const affichageHeaders = agentsFromRows.length > 0 ? headers : fallback.headers;
   const affichageRows = agentsFromRows.length > 0 ? rows : fallback.rows;
+  const groupes = new Map<string, ImportCompanyPreview>();
+  const validationIssues: ImportValidationIssue[] = [];
+  const obtenirGroupe = (nomBrut: string, secteurBrut = "") => {
+    const nom = nomBrut.trim();
+    const key = normaliser(nom) || "entreprise-importee";
+    const existant = groupes.get(key);
+    if (existant) {
+      if (!existant.secteurActivite && secteurBrut.trim()) existant.secteurActivite = secteurBrut.trim();
+      return existant;
+    }
+    const groupe: ImportCompanyPreview = {
+      key,
+      nom,
+      secteurActivite: secteurBrut.trim() || secteurActivite,
+      agents: [],
+      plannings: [],
+      rows: [],
+      roles: [],
+      horairesDetectes: 0,
+    };
+    groupes.set(key, groupe);
+    return groupe;
+  };
+
+  // On rattache chaque ligne à son entreprise avant toute création. Cela évite
+  // de mélanger des agents provenant de plusieurs entreprises dans un même dossier.
+  for (let index = 0; index < lignesAgents.length; index += 1) {
+    const ligneAgent = lignesAgents[index];
+    const agent = ligneAgent.agent;
+    const row = ligneAgent.row;
+    const nomEntreprise = entrepriseIndex >= 0 ? row[entrepriseIndex]?.trim() ?? "" : entreprise;
+    const secteur = secteurIndex >= 0 ? row[secteurIndex]?.trim() ?? "" : secteurActivite;
+    const groupe = obtenirGroupe(nomEntreprise, secteur);
+    if (!nomEntreprise) {
+      ajouterProbleme(validationIssues, {
+        severity: "warning",
+        code: "company_missing",
+        message: "Le nom de l’entreprise est absent de cette ligne. Il devra être confirmé avant la création.",
+        agent: agent.nomComplet,
+        rowNumber: index + 2,
+      });
+    }
+    const cleAgent = cleValeur(agent.matricule) && !cleValeur(agent.matricule).startsWith("imp ")
+      ? `matricule:${cleValeur(agent.matricule)}`
+      : `nom:${cleValeur(agent.nomComplet)}`;
+    const agentExistant = groupe.agents.find((candidat) => {
+      const cleCandidat = cleValeur(candidat.matricule) && !cleValeur(candidat.matricule).startsWith("imp ")
+        ? `matricule:${cleValeur(candidat.matricule)}`
+        : `nom:${cleValeur(candidat.nomComplet)}`;
+      return cleCandidat === cleAgent;
+    });
+    if (!agentExistant) {
+      groupe.agents.push(agent);
+    } else if (cleValeur(agentExistant.nomComplet) !== cleValeur(agent.nomComplet)) {
+      ajouterProbleme(validationIssues, {
+        severity: "error",
+        code: "conflicting_agent",
+        message: `Le matricule ${agent.matricule} correspond à plusieurs noms dans le fichier.`,
+        company: groupe.nom,
+        agent: agent.nomComplet,
+        rowNumber: index + 2,
+      });
+    } else {
+      ajouterProbleme(validationIssues, {
+        severity: "info",
+        code: "duplicate_agent_row",
+        message: "Cette personne apparaît plusieurs fois ; une seule fiche agent sera créée et les horaires seront conservés.",
+        company: groupe.nom,
+        agent: agent.nomComplet,
+        rowNumber: index + 2,
+      });
+    }
+    groupe.rows.push(row);
+    if (index % 250 === 0) await laisserRespirerLeNavigateur();
+  }
+  if (agentsFromRows.length === 0 && fallback.agents.length > 0) {
+    const groupe = obtenirGroupe(entreprise, secteurActivite);
+    groupe.agents.push(...fallback.agents);
+    groupe.rows.push(...fallback.rows);
+  }
+  for (let index = 0; index < plannings.length; index += 1) {
+    const planning = plannings[index];
+    const groupesPossibles = planning.entrepriseNom
+      ? [obtenirGroupe(planning.entrepriseNom)]
+      : Array.from(groupes.values()).filter((groupe) => groupe.agents.some((agent) => normaliser(agent.nomComplet) === normaliser(planning.agentNomComplet)));
+    const groupe = groupesPossibles.length === 1 ? groupesPossibles[0] : groupesPossibles[0] ?? obtenirGroupe(entreprise, secteurActivite);
+    groupe.plannings.push(planning);
+    if (index % 250 === 0) await laisserRespirerLeNavigateur();
+  }
+  const entreprises = Array.from(groupes.values()).map((groupe) => {
+    groupe.roles = Array.from(new Set(groupe.agents.map((agent) => agent.poste).filter(Boolean)));
+    groupe.horairesDetectes = groupe.plannings.length || groupe.rows.filter((row) => /\d{1,2}\s*[:h]\s*\d{2}/.test(row.join(" ")) || /horaire|planning|crÃ©neau|creneau/i.test(row.join(" "))).length;
+    return groupe;
+  });
+  const agents = entreprises.flatMap((groupe) => groupe.agents);
   const roles = Array.from(new Set(agents.map((agent) => agent.poste).filter(Boolean)));
   const horairesComplets = plannings.length > 0 ? plannings.length : horairesOverride ?? compterHorairesDansTexte(fullText);
   const horairesDetectes = rows.filter((row) => /\d{1,2}\s*[:h]\s*\d{2}/.test(row.join(" ")) || /horaire|planning|créneau|creneau/i.test(row.join(" "))).length;
   const reglesIgnorees = /majoration|taux|règle|regle|12\s*%|35\s*%|50\s*%|100\s*%/i.test(fullText) ? ["Règles ou taux détectés : ils sont affichés à titre informatif et ne seront pas importés."] : [];
-  return { fileName, format, headers: affichageHeaders, rows: affichageRows, entreprise, agents, plannings, roles, horairesDetectes: Math.max(horairesDetectes, horairesComplets), reglesIgnorees };
+  onProgress(90, "Préparation de l’aperçu par entreprise…");
+  await laisserRespirerLeNavigateur();
+  return { fileName, format, headers: affichageHeaders, rows: affichageRows, entreprises, entreprise: entreprises[0]?.nom ?? entreprise, secteurActivite: entreprises[0]?.secteurActivite ?? secteurActivite, agents, plannings, roles, horairesDetectes: Math.max(horairesDetectes, horairesComplets), reglesIgnorees, validationIssues };
 }
 
-async function lireFichier(file: File): Promise<ImportPreview> {
+type ImportProgressCallback = (progress: number, message: string) => void;
+
+function laisserRespirerLeNavigateur() {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+}
+
+async function lireFichier(file: File, onProgress: ImportProgressCallback = () => undefined): Promise<ImportPreview> {
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  onProgress(5, "Ouverture du fichier…");
   const buffer = await file.arrayBuffer();
+  onProgress(15, "Fichier chargé. Préparation de la lecture…");
+  await laisserRespirerLeNavigateur();
   if (extension === "xlsx" || extension === "xls") {
-    const workbook = XLSX.read(buffer, { type: "array" });
-    const feuilles = workbook.SheetNames.map((sheetName) => {
-      const sheet = workbook.Sheets[sheetName];
-      const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" }) as unknown[][];
-      return { sheetName, rawRows, table: convertirTableau(rawRows), agents: extraireSectionFeuille(rawRows, "agents"), planning: extraireSectionFeuille(rawRows, "planning") };
-    });
+    onProgress(25, "Lecture du classeur Excel…");
+    const feuilles = lireClasseurExcel(buffer);
+    for (let index = 0; index < feuilles.length; index += 1) {
+      onProgress(30 + Math.round(((index + 1) / Math.max(feuilles.length, 1)) * 25), `Lecture de la feuille « ${feuilles[index].sheetName} »…`);
+      await laisserRespirerLeNavigateur();
+    }
     const premiereFeuille = feuilles[0];
-    const feuilleAgents = feuilles.find((feuille) => feuille.agents.data.length > 0) ?? premiereFeuille;
+    if (!premiereFeuille) throw new Error("Le classeur Excel ne contient aucune feuille exploitable.");
+    const feuilleAgents = feuilles.find((feuille) => feuille.agents.data.length > 0)
+      ?? feuilles.find((feuille) => feuille.table.data.length > 0)
+      ?? premiereFeuille;
     const tousLesTextes = feuilles.map((feuille) => `${feuille.sheetName}\n${feuille.rawRows.map((row) => row.map((cell) => String(cell ?? "")).join(" | ")).join("\n")}`).join("\n");
     const texteAnalyse = tousLesTextes;
     const planningRows = feuilles.flatMap((feuille) => extrairePlanningsDepuisTable(feuille.planning.headers, feuille.planning.data));
     const planningCount = planningRows.length || feuilles.reduce((total, feuille) => total + feuille.planning.data.length, 0);
-    return analyserDonnees(file.name, "Excel", feuilleAgents?.agents.headers ?? premiereFeuille.table.headers, feuilleAgents?.agents.data ?? premiereFeuille.table.data, texteAnalyse, planningCount || undefined, planningRows);
+    onProgress(75, "Vérification des agents et des horaires…");
+    await laisserRespirerLeNavigateur();
+    const tableAgents = feuilleAgents.agents.data.length > 0 ? feuilleAgents.agents : feuilleAgents.table;
+    const resultat = await analyserDonnees(file.name, "Excel", tableAgents.headers, tableAgents.data, texteAnalyse, planningCount || undefined, planningRows, onProgress);
+    onProgress(100, "Lecture Excel terminée.");
+    return resultat;
   }
   if (extension === "xml") {
+    onProgress(35, "Lecture de la structure XML…");
     const text = new TextDecoder().decode(buffer);
     const table = convertirXml(text);
-    return analyserDonnees(file.name, "XML", table.headers, table.data, text, undefined, extrairePlanningsDepuisTexte(text));
+    onProgress(75, "Vérification des données XML…");
+    await laisserRespirerLeNavigateur();
+    const resultat = await analyserDonnees(file.name, "XML", table.headers, table.data, text, undefined, extrairePlanningsDepuisTexte(text), onProgress);
+    onProgress(100, "Lecture XML terminée.");
+    return resultat;
   }
   if (extension === "docx") {
+    onProgress(35, "Lecture du document Word…");
     const mammoth = await import("mammoth");
     const result = await mammoth.extractRawText({ arrayBuffer: buffer });
     const table = convertirTexteRobuste(result.value);
-    return analyserDonnees(file.name, "Word", table.headers, table.data, result.value, undefined, extrairePlanningsDepuisTexteRobuste(result.value));
+    onProgress(75, "Vérification des tableaux Word…");
+    await laisserRespirerLeNavigateur();
+    const resultat = await analyserDonnees(file.name, "Word", table.headers, table.data, result.value, undefined, extrairePlanningsDepuisTexteRobuste(result.value), onProgress);
+    onProgress(100, "Lecture Word terminée.");
+    return resultat;
   }
   if (extension === "pdf") {
+    onProgress(25, "Ouverture du document PDF…");
     const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
     // PDF.js ne définit pas toujours le worker automatiquement dans Next.js.
     // Cette URL permet au navigateur de charger le worker correspondant à la
@@ -483,44 +771,66 @@ async function lireFichier(file: File): Promise<ImportPreview> {
       }
       lines.sort((left, right) => right.y - left.y);
       text += `${lines.map((line) => line.items.sort((left, right) => left.x - right.x).map((item) => item.value).join(" ")).join("\n")}\n`;
+      onProgress(25 + Math.round((pageNumber / Math.max(document.numPages, 1)) * 50), `Lecture de la page ${pageNumber} sur ${document.numPages}…`);
+      await laisserRespirerLeNavigateur();
     }
+    onProgress(80, "Analyse des tableaux PDF…");
     const table = convertirTexteRobuste(text);
-    return analyserDonnees(file.name, "PDF", table.headers, table.data, text, undefined, extrairePlanningsDepuisTexteRobuste(text));
+    const resultat = await analyserDonnees(file.name, "PDF", table.headers, table.data, text, undefined, extrairePlanningsDepuisTexteRobuste(text), onProgress);
+    onProgress(100, "Lecture PDF terminée.");
+    return resultat;
   }
   throw new Error("Format non pris en charge. Utilisez XML, Excel, Word ou PDF.");
 }
 
 export default function ImportExportPage() {
-  const { entrepriseSelectionnee, agentsEntreprise, ajouterEntreprise, rafraichirEntreprises, notifier } = useDonnees();
+  const { entrepriseSelectionnee, agentsEntreprise, entreprises, ajouterEntreprise, rafraichirEntreprises, notifier } = useDonnees();
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [isReading, setIsReading] = useState(false);
+  const [analysisProgress, setAnalysisProgress] = useState(0);
   const [analysisMessage, setAnalysisMessage] = useState("");
   const [showFormatGuide, setShowFormatGuide] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [isCreating, setIsCreating] = useState(false);
   const [nomEntrepriseImport, setNomEntrepriseImport] = useState("");
+  const [secteurActiviteImport, setSecteurActiviteImport] = useState("");
   const [isCreationModalOpen, setIsCreationModalOpen] = useState(false);
+  const [entrepriseImportSelectionnee, setEntrepriseImportSelectionnee] = useState(0);
+  const [importSessionId, setImportSessionId] = useState<string | null>(null);
+  const [entreprisesImportCreees, setEntreprisesImportCreees] = useState<string[]>([]);
+  const [nomsEntreprisesImport, setNomsEntreprisesImport] = useState<Record<string, string>>({});
+  const [secteursEntreprisesImport, setSecteursEntreprisesImport] = useState<Record<string, string>>({});
+  const [historiqueImports, setHistoriqueImports] = useState<ImportHistoryItem[]>([]);
+  const [historiqueImportsOuvert, setHistoriqueImportsOuvert] = useState(false);
+
+  useEffect(() => {
+    void lireHistoriqueImports().then(setHistoriqueImports).catch(() => undefined);
+  }, []);
 
   const valeursInitialesEntreprise = useMemo(() => {
     if (!preview) return undefined;
+    const groupe = preview.entreprises[entrepriseImportSelectionnee] ?? preview.entreprises[0];
+    if (!groupe) return undefined;
+    const nom = nomsEntreprisesImport[groupe.key] ?? groupe.nom;
+    const secteur = secteursEntreprisesImport[groupe.key] ?? groupe.secteurActivite;
     return {
       entreprise: {
-        nom: nomEntrepriseImport,
-        secteur: "Importé",
+        nom,
+        secteur,
         adresse: "",
         telephone: "",
         email: "",
       },
-      postes: preview.roles,
-      agents: preview.agents,
-      plannings: preview.plannings,
+      postes: groupe.roles,
+      agents: groupe.agents,
+      plannings: groupe.plannings,
     };
-  }, [nomEntrepriseImport, preview]);
+  }, [entrepriseImportSelectionnee, nomsEntreprisesImport, preview, secteursEntreprisesImport]);
 
   const exportRows = useMemo<ExcelCell[][]>(() => [
-    ["Entreprise", "Agent", "Matricule", "Poste / rôle", "Régime", "Durée hebdomadaire", "Statut"],
-    ...agentsEntreprise.map((agent) => [entrepriseSelectionnee?.nom ?? "", agent.nomComplet, agent.matricule, agent.poste, agent.libelleRegime, agent.dureeReferenceSemaine, agent.statut]),
+    ["Entreprise", "Secteur d'activité", "Agent", "Matricule", "Poste / rôle", "Régime", "Durée hebdomadaire", "Statut"],
+    ...agentsEntreprise.map((agent) => [entrepriseSelectionnee?.nom ?? "", entrepriseSelectionnee?.secteur ?? "", agent.nomComplet, agent.matricule, agent.poste, agent.libelleRegime, agent.dureeReferenceSemaine, agent.statut]),
   ], [agentsEntreprise, entrepriseSelectionnee]);
 
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -532,20 +842,96 @@ export default function ImportExportPage() {
       setError(uploadError instanceof Error ? `Le fichier a été lu, mais son envoi vers le stockage a échoué : ${uploadError.message}` : "Le fichier a été lu, mais son envoi vers le stockage a échoué.");
     });
     void sauvegarderFichierImporteLocalement(file);
+    let sessionIdLocal: string | null = null;
+    let fichierDejaImporte = false;
+    const sessionPromise = demarrerImport(file).then(({ id, duplicateOf }) => {
+      sessionIdLocal = id;
+      setImportSessionId(id);
+      fichierDejaImporte = Boolean(duplicateOf);
+      return id;
+    }).catch(() => null);
     setIsReading(true);
+    setAnalysisProgress(3);
     setAnalysisMessage("Analyse du document en cours… L’application lit les données et prépare leur vérification.");
     setError("");
     setMessage("");
+    const lenteurTimer = window.setTimeout(() => {
+      setAnalysisMessage("La lecture prend plus de temps que prévu. Le fichier est volumineux ; l’application poursuit l’analyse.");
+    }, 8000);
     try {
-      const donneesLues = await lireFichier(file);
-      setPreview(donneesLues);
+      const donneesLues = await lireFichier(file, (progress, phase) => {
+        setAnalysisProgress(progress);
+        setAnalysisMessage(phase);
+        if (sessionIdLocal && (progress === 100 || progress >= 95 || progress % 10 === 0)) {
+          void mettreAJourImport(sessionIdLocal, {
+            status: progress >= 75 ? "analyzing" : "reading",
+            progressPercent: progress,
+            eventType: "progress",
+            eventMessage: phase,
+          }).catch(() => undefined);
+        }
+      });
+      const sessionId = sessionIdLocal ?? await sessionPromise;
+      if (sessionId) {
+        const companies: ImportCompanySummary[] = donneesLues.entreprises.map((groupe) => ({
+          companyKey: groupe.key,
+          companyName: groupe.nom,
+          sector: groupe.secteurActivite,
+          detectedAgents: groupe.agents.length,
+          detectedPlannings: groupe.plannings.length,
+        }));
+        void mettreAJourImport(sessionId, {
+          status: "ready",
+          progressPercent: 100,
+          totalRows: donneesLues.rows.length,
+           validRows: Math.max(0, donneesLues.rows.length - donneesLues.validationIssues.filter((issue) => issue.severity === "error").length),
+           invalidRows: donneesLues.validationIssues.filter((issue) => issue.severity === "error").length,
+          detectedCompanies: donneesLues.entreprises.length,
+          detectedAgents: donneesLues.agents.length,
+          detectedPlannings: donneesLues.plannings.length,
+          companies,
+           errors: donneesLues.validationIssues.map((issue) => ({ rowNumber: issue.rowNumber, errorCode: issue.code, errorMessage: issue.message, rawValue: issue.agent, severity: issue.severity })),
+          eventType: "ready",
+          eventMessage: "Analyse terminée. Vérification utilisateur requise.",
+        }).catch(() => undefined);
+      }
+      const nomsExistants = new Set(entreprises.map((item) => normaliser(item.nom)));
+      const doublonsEntreprises: ImportValidationIssue[] = donneesLues.entreprises
+        .filter((groupe) => groupe.nom && nomsExistants.has(normaliser(groupe.nom)))
+        .map((groupe) => ({
+          severity: "warning" as const,
+          code: "company_exists",
+          message: `Une entreprise portant déjà le nom « ${groupe.nom} » existe. Vérifiez avant de créer un doublon.`,
+          company: groupe.nom,
+        }));
+       const doublonFichier: ImportValidationIssue[] = fichierDejaImporte ? [{ severity: "warning", code: "file_duplicate", message: "Ce fichier a déjà été importé auparavant. Vérifiez l’historique avant de créer une nouvelle entreprise." }] : [];
+       const validationIssues = [...donneesLues.validationIssues, ...doublonsEntreprises, ...doublonFichier];
+       setPreview({ ...donneesLues, validationIssues });
       setNomEntrepriseImport(donneesLues.entreprise || "");
+      setSecteurActiviteImport(donneesLues.secteurActivite || "");
+      setEntrepriseImportSelectionnee(0);
+      setEntreprisesImportCreees([]);
+      setNomsEntreprisesImport(Object.fromEntries(donneesLues.entreprises.map((groupe) => [groupe.key, groupe.nom])));
+      setSecteursEntreprisesImport(Object.fromEntries(donneesLues.entreprises.map((groupe) => [groupe.key, groupe.secteurActivite])));
+       if (sessionIdLocal) {
+         void mettreAJourImport(sessionIdLocal, {
+           errors: validationIssues.map((issue) => ({ rowNumber: issue.rowNumber, errorCode: issue.code, errorMessage: issue.message, rawValue: issue.agent, severity: issue.severity })),
+           eventType: "validation",
+           eventMessage: validationIssues.length > 0 ? "Contrôle terminé : vérification requise avant création." : "Contrôle terminé sans anomalie détectée.",
+         }).catch(() => undefined);
+       }
+       void lireHistoriqueImports().then(setHistoriqueImports).catch(() => undefined);
       setMessage("Fichier lu. Vérifiez les données avant toute création.");
     } catch (readError) {
-      setError(readError instanceof Error ? readError.message : "Le fichier n’a pas pu être lu.");
+      const messageErreur = readError instanceof Error ? readError.message : "Le fichier n’a pas pu être lu.";
+      const sessionId = sessionIdLocal ?? await sessionPromise;
+      if (sessionId) void mettreAJourImport(sessionId, { status: "failed", progressPercent: 100, errorMessage: messageErreur, eventType: "failed", eventMessage: messageErreur }).catch(() => undefined);
+      setError(messageErreur);
       setPreview(null);
     } finally {
+      window.clearTimeout(lenteurTimer);
       setIsReading(false);
+      setAnalysisProgress(0);
       setAnalysisMessage("");
     }
   };
@@ -556,7 +942,7 @@ export default function ImportExportPage() {
 
   const exporterXml = () => {
     const rows = agentsEntreprise.map((agent) => `  <agent><nom>${echapperXml(agent.nomComplet)}</nom><matricule>${echapperXml(agent.matricule)}</matricule><poste>${echapperXml(agent.poste)}</poste><regime>${echapperXml(agent.libelleRegime)}</regime><duree>${agent.dureeReferenceSemaine}</duree><statut>${agent.statut}</statut></agent>`).join("\n");
-    const content = `<?xml version="1.0" encoding="UTF-8"?>\n<entreprise nom="${echapperXml(entrepriseSelectionnee?.nom ?? "")}">\n${rows}\n</entreprise>`;
+    const content = `<?xml version="1.0" encoding="UTF-8"?>\n<entreprise nom="${echapperXml(entrepriseSelectionnee?.nom ?? "")}" secteur="${echapperXml(entrepriseSelectionnee?.secteur ?? "")}">\n  <secteurActivite>${echapperXml(entrepriseSelectionnee?.secteur ?? "")}</secteurActivite>\n${rows}\n</entreprise>`;
     const fileName = `${entrepriseSelectionnee?.nom ?? "entreprise"}-export.xml`;
     const blob = new Blob([content], { type: "application/xml;charset=utf-8" });
     enregistrerHistorique(fileName, telechargerBlob(blob, fileName), blob);
@@ -594,60 +980,41 @@ export default function ImportExportPage() {
     enregistrerHistorique(fileName, size);
   };
 
-  const exporterModeleImport = () => {
-    const workbook = XLSX.utils.book_new();
-    const agentsSheet = XLSX.utils.aoa_to_sheet([
-      ["Entreprise", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut"],
-      ["Pharmacie Centrale", "Dupont Jean", "4021", "Vendeur", "Équivalence Vente", "46 h", "180000 FCFA", "Actif"],
-    ]);
-    const planningSheet = XLSX.utils.aoa_to_sheet([
-      ["Agent", "Jour", "Date", "Heure de début", "Heure de fin"],
-      ["Dupont Jean", "Lundi", "2026-07-27", "08:00", "17:30"],
-    ]);
-    XLSX.utils.book_append_sheet(workbook, agentsSheet, "Agents");
-    XLSX.utils.book_append_sheet(workbook, planningSheet, "Planning");
-    const content = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
-    const fileName = "modele-import-entreprise-planning.xlsx";
-    const size = telechargerBlob(new Blob([content], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), fileName);
-    enregistrerHistorique(fileName, size);
-    notifier("Modèle Excel d’import téléchargé.", "success");
-  };
-
   const exporterModeleImportComplet = () => {
     const workbook = XLSX.utils.book_new();
-    const lignesLibres = (largeur: number) => Array.from({ length: 100 }, () => Array.from({ length: largeur }, () => ""));
-    const agentsHeaders = ["Entreprise", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut"];
-    const planningHeaders = ["Agent", "Jour", "Date", "Heure de début", "Heure de fin"];
-    const agentsSheet = XLSX.utils.aoa_to_sheet([agentsHeaders, ...lignesLibres(agentsHeaders.length)]);
-    const planningSheet = XLSX.utils.aoa_to_sheet([planningHeaders, ...lignesLibres(planningHeaders.length)]);
-    const styliserFeuille = (sheet: XLSX.WorkSheet, largeurColonnes: number[]) => {
-      sheet["!cols"] = largeurColonnes.map((wch) => ({ wch }));
-      sheet["!autofilter"] = { ref: `A1:${String.fromCharCode(64 + largeurColonnes.length)}101` };
-      sheet["!freeze"] = { xSplit: 0, ySplit: 1 };
+    const headers = ["Entreprise", "Secteur d'activité", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut", "Jour", "Date", "Heure de début", "Heure de fin"];
+    const lignesLibres = Array.from({ length: 100 }, () => Array.from({ length: headers.length }, () => ""));
+    const sheet = XLSX.utils.aoa_to_sheet([headers, ...lignesLibres]);
+    const styliserFeuille = (worksheet: XLSX.WorkSheet, largeurColonnes: number[]) => {
+      worksheet["!cols"] = largeurColonnes.map((wch) => ({ wch }));
+      worksheet["!autofilter"] = { ref: `A1:${XLSX.utils.encode_col(largeurColonnes.length - 1)}101` };
+      worksheet["!freeze"] = { xSplit: 0, ySplit: 1 };
       for (let column = 0; column < largeurColonnes.length; column += 1) {
         const cell = XLSX.utils.encode_cell({ r: 0, c: column });
-        if (sheet[cell]) sheet[cell].s = { fill: { fgColor: { rgb: "1C6943" } }, font: { bold: true, color: { rgb: "FFFFFF" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true } };
+        if (worksheet[cell]) worksheet[cell].s = { fill: { fgColor: { rgb: "1C6943" } }, font: { bold: true, color: { rgb: "FFFFFF" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true } };
       }
     };
-    styliserFeuille(agentsSheet, [24, 28, 16, 24, 26, 22, 20, 14]);
-    styliserFeuille(planningSheet, [28, 14, 16, 20, 18]);
-    XLSX.utils.book_append_sheet(workbook, agentsSheet, "Agents");
-    XLSX.utils.book_append_sheet(workbook, planningSheet, "Planning");
+    styliserFeuille(sheet, [24, 22, 28, 16, 24, 26, 22, 20, 14, 14, 16, 20, 18]);
+    XLSX.utils.book_append_sheet(workbook, sheet, "Import");
     const fileName = "modele-import-entreprise-planning.xlsx";
     const content = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
     const size = telechargerBlob(new Blob([content], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), fileName);
     enregistrerHistorique(fileName, size);
-    notifier("Modèle Excel téléchargé avec les feuilles Agents et Planning.", "success");
+    notifier("Modèle Excel téléchargé sur une seule feuille Import.", "success");
   };
 
-  const ouvrirCreationDepuisImport = () => {
-    if (!preview || preview.agents.length === 0) return;
-    const nomEntreprise = nomEntrepriseImport.trim();
+  const ouvrirCreationDepuisImport = (eventOuIndex?: number | MouseEvent<HTMLButtonElement>) => {
+    const index = typeof eventOuIndex === "number" ? eventOuIndex : entrepriseImportSelectionnee;
+    if (!preview || preview.entreprises.length === 0) return;
+    const groupe = preview.entreprises[index];
+    if (!groupe || groupe.agents.length === 0) return;
+    const nomEntreprise = (nomsEntreprisesImport[groupe.key] ?? groupe.nom).trim();
     if (!nomEntreprise) {
       setError("Saisissez le nom de l’entreprise avant de créer les données importées.");
       return;
     }
     setError("");
+    setEntrepriseImportSelectionnee(index);
     setIsCreationModalOpen(true);
   };
 
@@ -663,11 +1030,45 @@ export default function ImportExportPage() {
       await rafraichirEntreprises();
       notifier(`Entreprise « ${entreprise.nom} » créée avec ${agents.length} agent${agents.length > 1 ? "s" : ""}.`, "success");
       setMessage("Entreprise créée après validation. Les règles de calcul n’ont pas été modifiées.");
+      const groupe = preview?.entreprises[entrepriseImportSelectionnee];
+      if (groupe) setEntreprisesImportCreees((precedentes) => Array.from(new Set([...precedentes, groupe.key])));
+      void lireHistoriqueImports().then(setHistoriqueImports).catch(() => undefined);
+      if (importSessionId) void mettreAJourImport(importSessionId, { status: "completed", progressPercent: 100, eventType: "completed", eventMessage: `Entreprise « ${entreprise.nom} » créée après vérification.` }).catch(() => undefined);
       setIsCreationModalOpen(false);
     } finally {
       setIsCreating(false);
     }
   };
+
+  const modifierNomEntreprisePrincipale = (value: string) => {
+    setNomEntrepriseImport(value);
+    const groupe = preview?.entreprises[0];
+    if (groupe) setNomsEntreprisesImport((precedents) => ({ ...precedents, [groupe.key]: value }));
+  };
+
+  const modifierSecteurEntreprisePrincipale = (value: string) => {
+    setSecteurActiviteImport(value);
+    const groupe = preview?.entreprises[0];
+    if (groupe) setSecteursEntreprisesImport((precedents) => ({ ...precedents, [groupe.key]: value }));
+  };
+
+  const groupeImportSelectionne = preview?.entreprises[entrepriseImportSelectionnee] ?? preview?.entreprises[0];
+  const lignesImportSelectionnees = groupeImportSelectionne?.rows.length
+    ? groupeImportSelectionne.rows
+    : preview?.rows ?? [];
+
+  const exporterRapportImport = () => {
+    if (!preview) return;
+    const lignes = [
+      ["Gravité", "Code", "Entreprise", "Agent", "Ligne", "Message"],
+      ...preview.validationIssues.map((issue) => [issue.severity, issue.code, issue.company ?? "", issue.agent ?? "", issue.rowNumber ? String(issue.rowNumber) : "", issue.message]),
+    ];
+    const contenu = lignes.map((ligne) => ligne.map((cellule) => `"${String(cellule).replace(/"/g, '""')}"`).join(";")).join("\n");
+    const blob = new Blob(["\ufeff" + contenu], { type: "text/csv;charset=utf-8" });
+    telechargerBlob(blob, `rapport-import-${new Date().toISOString().slice(0, 10)}.csv`);
+  };
+
+  const importBloqueParErreur = preview?.validationIssues.some((issue) => issue.severity === "error") ?? false;
 
   return (
     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-7 p-6 md:p-8">
@@ -677,7 +1078,10 @@ export default function ImportExportPage() {
       </header>
 
       {(message || error) && <div className={`rounded-2xl border px-5 py-4 text-sm font-medium ${error ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-[#1c6943]"}`}>{error || message}</div>}
-      {isReading && <div role="status" aria-live="polite" className="flex items-center gap-3 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-4 text-sm font-semibold text-[#264387]"><Loader2 className="h-5 w-5 shrink-0 animate-spin" />{analysisMessage}</div>}
+      {isReading && <div role="status" aria-live="polite" className="rounded-2xl border border-blue-200 bg-gradient-to-r from-blue-50 via-white to-emerald-50 px-5 py-4 text-sm font-semibold text-[#264387] shadow-sm">
+        <div className="flex items-center gap-3"><span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-[#1c6943] shadow-sm"><Loader2 className="h-5 w-5 animate-spin" /><span className="absolute h-2 w-2 rounded-full bg-emerald-400 animate-ping" /></span><span className="min-w-0 flex-1">{analysisMessage}</span><span className="tabular-nums text-xs font-bold">{analysisProgress}%</span></div>
+        <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-blue-100" aria-label={`Progression de l’analyse : ${analysisProgress}%`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={analysisProgress}><div className="relative h-full rounded-full bg-gradient-to-r from-[#264387] via-[#3887c9] to-[#1c6943] transition-[width] duration-500 ease-out" style={{ width: `${analysisProgress}%` }}><span className="absolute inset-y-0 right-0 w-20 -translate-x-2 bg-white/40 blur-sm animate-pulse" /></div></div>
+      </div>}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-[28px] border border-gray-100 bg-white p-6 shadow-sm">
@@ -698,13 +1102,50 @@ export default function ImportExportPage() {
         </section>
       </div>
 
+      <section className="overflow-hidden rounded-[28px] border border-gray-100 bg-white shadow-sm">
+        <button type="button" onClick={() => setHistoriqueImportsOuvert((ouvert) => !ouvert)} className="flex w-full items-center justify-between gap-4 px-6 py-5 text-left hover:bg-gray-50">
+          <span><span className="block font-semibold text-gray-900">Historique des imports</span><span className="mt-1 block text-sm text-gray-500">Retrouvez les fichiers analysés et l’état de leur traitement.</span></span>
+          <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-[#264387]">{historiqueImports.length} import{historiqueImports.length > 1 ? "s" : ""}</span>
+        </button>
+        {historiqueImportsOuvert && <div className="border-t border-gray-100 px-6 py-5">
+          {historiqueImports.length === 0 ? <p className="text-sm text-gray-500">Aucun import enregistré pour le moment.</p> : <div className="divide-y divide-gray-100">
+            {historiqueImports.slice(0, 10).map((item) => <div key={item.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0"><p className="truncate text-sm font-semibold text-gray-900">{item.fileName}</p><p className="text-xs text-gray-500">{item.fileFormat.toUpperCase()} · {new Date(item.createdAt).toLocaleString("fr-FR")} · {item.detectedCompanies} entreprise{item.detectedCompanies > 1 ? "s" : ""} · {item.detectedAgents} agent{item.detectedAgents > 1 ? "s" : ""}</p></div>
+              <span className={`w-fit rounded-full px-2.5 py-1 text-xs font-semibold ${item.status === "failed" ? "bg-red-50 text-red-700" : item.status === "ready" || item.status === "completed" ? "bg-emerald-50 text-emerald-700" : "bg-blue-50 text-[#264387]"}`}>{item.status === "ready" ? "À vérifier" : item.status === "completed" ? "Terminé" : item.status === "failed" ? "Échec" : item.status}</span>
+            </div>)}
+          </div>}
+        </div>}
+      </section>
+
       {preview && <section className="overflow-hidden rounded-[28px] border border-gray-100 bg-white shadow-sm">
         <div className="flex flex-col gap-3 border-b border-gray-100 px-6 py-5 md:flex-row md:items-center md:justify-between"><div><h2 className="font-semibold text-gray-900">Vérification : {preview.fileName}</h2><p className="mt-1 text-xs text-gray-500">{preview.format} · {preview.rows.length} ligne{preview.rows.length > 1 ? "s" : ""} détectée{preview.rows.length > 1 ? "s" : ""}</p></div><CheckCircle2 className="h-5 w-5 text-[#1c6943]" /></div>
-        <div className="grid gap-4 border-b border-gray-100 bg-gray-50/60 p-6 sm:grid-cols-2 lg:grid-cols-4"><label className="sm:col-span-2"><span className="text-xs font-semibold uppercase text-gray-400">Nom de l’entreprise</span><input value={nomEntrepriseImport} onChange={(event) => setNomEntrepriseImport(event.target.value)} placeholder="Saisir le nom de l’entreprise" className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-900 outline-none focus:border-[#264387] focus:ring-2 focus:ring-[#264387]/20" /></label><div><p className="text-xs font-semibold uppercase text-gray-400">Agents détectés</p><p className="mt-1 font-semibold text-gray-900">{preview.agents.length}</p></div><div><p className="text-xs font-semibold uppercase text-gray-400">Rôles détectés</p><p className="mt-1 font-semibold text-gray-900">{preview.roles.length ? preview.roles.join(", ") : "Aucun"}</p></div><div><p className="text-xs font-semibold uppercase text-gray-400">Horaires détectés</p><p className="mt-1 font-semibold text-gray-900">{preview.horairesDetectes}</p></div></div>
+        <div className="grid gap-4 border-b border-gray-100 bg-gray-50/60 p-6 sm:grid-cols-2 lg:grid-cols-4"><label className="sm:col-span-2"><span className="text-xs font-semibold uppercase text-gray-400">Nom de l’entreprise</span><input value={nomEntrepriseImport} onChange={(event) => modifierNomEntreprisePrincipale(event.target.value)} placeholder="Saisir le nom de l’entreprise" className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-900 outline-none focus:border-[#264387] focus:ring-2 focus:ring-[#264387]/20" /></label><div><p className="text-xs font-semibold uppercase text-gray-400">Agents détectés dans le fichier</p><p className="mt-1 font-semibold text-gray-900">{preview.agents.length}</p></div><div><p className="text-xs font-semibold uppercase text-gray-400">Rôles détectés</p><p className="mt-1 font-semibold text-gray-900">{preview.roles.length ? preview.roles.join(", ") : "Aucun"}</p></div><div><p className="text-xs font-semibold uppercase text-gray-400">Horaires détectés</p><p className="mt-1 font-semibold text-gray-900">{preview.horairesDetectes}</p></div></div>
+        <div className="border-b border-gray-100 bg-gray-50/60 px-6 pb-5"><label className="block max-w-xl"><span className="text-xs font-semibold uppercase text-gray-400">Secteur d’activité détecté</span><input value={secteurActiviteImport} onChange={(event) => modifierSecteurEntreprisePrincipale(event.target.value)} placeholder="Saisir le secteur d’activité si absent du fichier" className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-900 outline-none focus:border-[#264387] focus:ring-2 focus:ring-[#264387]/20" /></label></div>
+        {preview.entreprises.length > 1 && <div className="border-b border-gray-100 bg-[#f7faf9] p-6">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+            <div><p className="text-xs font-bold uppercase tracking-wider text-[#1c6943]">Entreprises détectées séparément</p><p className="mt-1 text-sm text-gray-600">Chaque carte sera créée dans un dossier indépendant avec ses propres agents et horaires.</p></div>
+            <span className="text-sm font-semibold text-[#264387]">{entreprisesImportCreees.length} / {preview.entreprises.length} créée{entreprisesImportCreees.length > 1 ? "s" : ""}</span>
+          </div>
+          <div className="mt-4 grid gap-4 lg:grid-cols-2">
+            {preview.entreprises.map((groupe, index) => {
+              const estCreee = entreprisesImportCreees.includes(groupe.key);
+              return <article key={groupe.key} className={`rounded-2xl border p-4 ${estCreee ? "border-emerald-200 bg-emerald-50/70" : "border-gray-200 bg-white"}`}>
+                <div className="flex items-start justify-between gap-3"><div><p className="font-semibold text-gray-900">Entreprise {index + 1}</p><p className="mt-1 text-xs text-gray-500">{groupe.agents.length} agent{groupe.agents.length > 1 ? "s" : ""} · {groupe.plannings.length} horaire{groupe.plannings.length > 1 ? "s" : ""}</p></div><CheckCircle2 className={`h-5 w-5 ${estCreee ? "text-emerald-600" : "text-gray-300"}`} /></div>
+                <div className="mt-3 grid gap-2 sm:grid-cols-2"><input aria-label={`Nom de l'entreprise ${index + 1}`} value={nomsEntreprisesImport[groupe.key] ?? groupe.nom} onChange={(event) => setNomsEntreprisesImport((precedents) => ({ ...precedents, [groupe.key]: event.target.value }))} disabled={estCreee} className="rounded-xl border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-900 outline-none focus:border-[#264387]" placeholder="Nom de l'entreprise" /><input aria-label={`Secteur de l'entreprise ${index + 1}`} value={secteursEntreprisesImport[groupe.key] ?? groupe.secteurActivite} onChange={(event) => setSecteursEntreprisesImport((precedents) => ({ ...precedents, [groupe.key]: event.target.value }))} disabled={estCreee} className="rounded-xl border border-gray-300 px-3 py-2 text-sm text-gray-900 outline-none focus:border-[#264387]" placeholder="Secteur d'activité" /></div>
+                <div className="mt-3 flex items-center justify-between gap-3"><p className="text-xs text-gray-500">Rôles : {groupe.roles.length > 0 ? groupe.roles.join(", ") : "à vérifier"}</p><button type="button" onClick={() => ouvrirCreationDepuisImport(index)} disabled={estCreee || isCreating || !(nomsEntreprisesImport[groupe.key] ?? groupe.nom).trim() || !(secteursEntreprisesImport[groupe.key] ?? groupe.secteurActivite).trim()} className="rounded-xl bg-[#1c6943] px-3 py-2 text-xs font-semibold text-white transition hover:bg-[#155435] disabled:cursor-not-allowed disabled:bg-gray-300">{estCreee ? "Entreprise créée" : "Vérifier et créer"}</button></div>
+              </article>;
+            })}
+          </div>
+        </div>}
+        {preview.entreprises.length > 1 && <div className="border-b border-gray-100 bg-white px-6 py-5"><label className="block max-w-xl"><span className="text-xs font-bold uppercase tracking-wider text-[#264387]">Entreprise affichée dans le tableau</span><select value={entrepriseImportSelectionnee} onChange={(event) => setEntrepriseImportSelectionnee(Number(event.target.value))} className="mt-2 w-full rounded-xl border border-[#264387]/30 bg-white px-3 py-3 text-sm font-semibold text-gray-900 outline-none focus:border-[#264387] focus:ring-2 focus:ring-[#264387]/20">{preview.entreprises.map((groupe, index) => <option key={groupe.key} value={index}>{groupe.nom || `Entreprise ${index + 1}`} — {groupe.agents.length} agent{groupe.agents.length > 1 ? "s" : ""}</option>)}</select></label><p className="mt-2 text-xs text-gray-500">Le tableau ci-dessous présente uniquement les agents de cette entreprise.</p></div>}
         {preview.reglesIgnorees.map((warning) => <p key={warning} className="mx-6 mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">{warning}</p>)}
+        {preview.validationIssues.length > 0 && <div className="mx-6 mt-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-4 text-amber-950">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"><div><p className="font-semibold">Contrôle avant création</p><p className="mt-1 text-sm">{preview.validationIssues.filter((issue) => issue.severity === "error").length} erreur{preview.validationIssues.filter((issue) => issue.severity === "error").length > 1 ? "s" : ""} et {preview.validationIssues.filter((issue) => issue.severity !== "error").length} remarque{preview.validationIssues.filter((issue) => issue.severity !== "error").length > 1 ? "s" : ""}. Les doublons d’horaires sont regroupés sur un seul agent.</p></div><button type="button" onClick={exporterRapportImport} className="inline-flex shrink-0 items-center justify-center rounded-xl border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100">Télécharger le rapport</button></div>
+          <ul className="mt-3 max-h-48 space-y-1 overflow-y-auto text-xs">{preview.validationIssues.slice(0, 25).map((issue, index) => <li key={`${issue.code}-${issue.rowNumber ?? ""}-${index}`}><span className={`mr-2 inline-flex rounded-full px-1.5 py-0.5 font-bold uppercase ${issue.severity === "error" ? "bg-red-100 text-red-700" : issue.severity === "warning" ? "bg-amber-100 text-amber-800" : "bg-blue-100 text-blue-700"}`}>{issue.severity}</span>{issue.message}</li>)}</ul>
+        </div>}
          {preview.plannings.length > 0 && <p className="mx-6 mt-5 rounded-2xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-medium text-[#264387]">{preview.plannings.length} créneau{preview.plannings.length > 1 ? "x" : ""} de planning seront associés automatiquement aux agents détectés.</p>}
-        <div className="overflow-x-auto p-6"><table className="w-full min-w-[720px] border-collapse text-left text-sm"><thead><tr className="bg-gray-50 text-xs font-bold uppercase text-gray-500">{preview.headers.map((header, index) => <th key={`${header}-${index}`} className="border border-gray-200 px-3 py-3">{header}</th>)}</tr></thead><tbody>{preview.rows.slice(0, 50).map((row, rowIndex) => <tr key={rowIndex} className="border-b border-gray-100">{preview.headers.map((_, columnIndex) => <td key={columnIndex} className="border-x border-gray-100 px-3 py-2 text-gray-700">{row[columnIndex] ?? ""}</td>)}</tr>)}</tbody></table>{preview.rows.length > 50 && <p className="mt-3 text-xs text-gray-500">Aperçu limité aux 50 premières lignes. Toutes les lignes ont été lues.</p>}</div>
-         <div className="flex flex-col gap-3 border-t border-gray-100 px-6 py-5 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs text-gray-500">La création ne modifie aucune règle de calcul ni règle de majoration.</p><button type="button" disabled={preview.agents.length === 0 || isCreating || !nomEntrepriseImport.trim()} onClick={ouvrirCreationDepuisImport} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1c6943] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-gray-300">{isCreating && <Loader2 className="h-4 w-4 animate-spin" />}Vérifier et créer l’entreprise</button></div>
+        <div className="overflow-x-auto p-6"><div className="mb-3 flex flex-wrap items-center justify-between gap-2"><p className="text-sm font-semibold text-[#264387]">{groupeImportSelectionne?.nom || "Entreprise détectée"}</p><p className="text-xs text-gray-500">{lignesImportSelectionnees.length} ligne{lignesImportSelectionnees.length > 1 ? "s" : ""} affichée{lignesImportSelectionnees.length > 1 ? "s" : ""} sur {preview.rows.length} dans le fichier</p></div><table className="w-full min-w-[720px] border-collapse text-left text-sm"><thead><tr className="bg-gray-50 text-xs font-bold uppercase text-gray-500">{preview.headers.map((header, index) => <th key={`${header}-${index}`} className="border border-gray-200 px-3 py-3">{header}</th>)}</tr></thead><tbody>{lignesImportSelectionnees.slice(0, 50).map((row, rowIndex) => <tr key={rowIndex} className="border-b border-gray-100">{preview.headers.map((_, columnIndex) => <td key={columnIndex} className="border-x border-gray-100 px-3 py-2 text-gray-700">{row[columnIndex] ?? ""}</td>)}</tr>)}</tbody></table>{lignesImportSelectionnees.length > 50 && <p className="mt-3 text-xs text-gray-500">Aperçu limité aux 50 premières lignes de cette entreprise. Toutes les lignes ont été lues.</p>}</div>
+         <div className="flex flex-col gap-3 border-t border-gray-100 px-6 py-5 sm:flex-row sm:items-center sm:justify-between"><p className="text-xs text-gray-500">La création ne modifie aucune règle de calcul ni règle de majoration.{importBloqueParErreur && " Corrigez les erreurs signalées avant de créer."}</p><button type="button" disabled={preview.agents.length === 0 || isCreating || !nomEntrepriseImport.trim() || importBloqueParErreur} onClick={ouvrirCreationDepuisImport} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1c6943] px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-gray-300">{isCreating && <Loader2 className="h-4 w-4 animate-spin" />}Vérifier et créer l’entreprise</button></div>
       </section>}
 
       <ModalNouvelleEntreprise
@@ -722,9 +1163,8 @@ export default function ImportExportPage() {
           </div>
           <div className="space-y-6 p-6 text-sm text-gray-700">
             <button type="button" onClick={exporterModeleImportComplet} className="inline-flex items-center gap-2 rounded-xl bg-[#1c6943] px-4 py-2.5 font-semibold text-white transition hover:bg-[#155435]"><FileSpreadsheet className="h-4 w-4" />Exporter le modèle Excel</button>
-            <section><h3 className="font-bold text-gray-900">1. Tableau des agents — Excel, Word ou PDF</h3><p className="mt-1">Une ligne d’en-têtes, puis une ligne par agent. Ne fusionnez pas les cellules.</p><div className="mt-3 overflow-x-auto rounded-2xl border border-gray-200"><table className="min-w-[760px] w-full border-collapse text-left"><thead className="bg-gray-50 text-xs uppercase text-gray-500"><tr>{["Entreprise", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut"].map((header) => <th key={header} className="border-b border-gray-200 px-3 py-3">{header}</th>)}</tr></thead><tbody><tr><td className="border-b px-3 py-3">Pharmacie Centrale</td><td className="border-b px-3 py-3">Dupont Jean</td><td className="border-b px-3 py-3">4021</td><td className="border-b px-3 py-3">Vendeur</td><td className="border-b px-3 py-3">Équivalence Vente</td><td className="border-b px-3 py-3">46 h</td><td className="border-b px-3 py-3">180000 FCFA</td><td className="border-b px-3 py-3">Actif</td></tr></tbody></table></div></section>
-            <section><h3 className="font-bold text-gray-900">2. Tableau des horaires — Excel, Word ou PDF</h3><p className="mt-1">Ajoutez une deuxième feuille ou un deuxième tableau séparé, nommé « Planning » si possible.</p><div className="mt-3 overflow-x-auto rounded-2xl border border-gray-200"><table className="min-w-[720px] w-full border-collapse text-left"><thead className="bg-gray-50 text-xs uppercase text-gray-500"><tr>{["Agent", "Jour", "Date", "Heure de début", "Heure de fin"].map((header) => <th key={header} className="border-b border-gray-200 px-3 py-3">{header}</th>)}</tr></thead><tbody><tr><td className="border-b px-3 py-3">Dupont Jean</td><td className="border-b px-3 py-3">Lundi</td><td className="border-b px-3 py-3">2026-07-27</td><td className="border-b px-3 py-3">08:00</td><td className="border-b px-3 py-3">17:30</td></tr></tbody></table></div></section>
-            <section className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-4"><p className="font-semibold text-[#264387]">Règles importantes</p><ul className="mt-2 list-disc space-y-1 pl-5"><li>Une ligne correspond à un agent ou à un créneau.</li><li>Les heures doivent être écrites au format 08:00, 17:30 ou 8 h, 17 h 30.</li><li>Pour un PDF, le texte doit être sélectionnable ; un PDF scanné peut nécessiter une reconnaissance OCR.</li><li>Les règles de calcul et les taux de majoration ne doivent pas être inclus comme données à modifier.</li><li>Le fichier est toujours vérifié avant la création de l’entreprise et des agents.</li></ul></section>
+            <section><h3 className="font-bold text-gray-900">Tableau unique — Excel, Word ou PDF</h3><p className="mt-1">Le modèle Excel contient une seule feuille « Import ». Une ligne correspond à un agent ; les colonnes de planning peuvent être remplies sur la même ligne. Si un agent a plusieurs créneaux, répétez sa ligne avec le même nom et le même matricule.</p><div className="mt-3 overflow-x-auto rounded-2xl border border-gray-200"><table className="min-w-[1400px] w-full border-collapse text-left"><thead className="bg-gray-50 text-xs uppercase text-gray-500"><tr>{["Entreprise", "Secteur d’activité", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut", "Jour", "Date", "Heure de début", "Heure de fin"].map((header) => <th key={header} className="border-b border-gray-200 px-3 py-3">{header}</th>)}</tr></thead><tbody><tr>{["Pharmacie Centrale", "Pharmacie", "Dupont Jean", "4021", "Vendeur", "Équivalence Vente", "46 h", "180000 FCFA", "Actif", "Lundi", "2026-07-27", "08:00", "17:30"].map((value, index) => <td key={`${value}-${index}`} className="border-b px-3 py-3">{value}</td>)}</tr></tbody></table></div></section>
+            <section className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-4"><p className="font-semibold text-[#264387]">Règles importantes</p><ul className="mt-2 list-disc space-y-1 pl-5"><li>Le modèle Excel à télécharger comporte une seule feuille et un seul tableau.</li><li>Les heures doivent être écrites au format 08:00, 17:30 ou 8 h, 17 h 30.</li><li>Pour un PDF, le texte doit être sélectionnable ; un PDF scanné peut nécessiter une reconnaissance OCR.</li><li>Les règles de calcul et les taux de majoration ne doivent pas être inclus comme données à modifier.</li><li>Le fichier est toujours vérifié avant la création de l’entreprise et des agents.</li></ul></section>
           </div>
         </div>
       </div>}

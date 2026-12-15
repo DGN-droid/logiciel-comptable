@@ -6,6 +6,7 @@ import Sidebar from "@/components/Sidebar";
 import NotificationStack from "@/components/NotificationStack";
 import ConnectionStatusOverlay from "@/components/ConnectionStatusOverlay";
 import ActionProgressIndicator from "@/components/ActionProgressIndicator";
+import DataRefreshMotion from "@/components/DataRefreshMotion";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { useUserAccess } from "@/lib/auth/use-user-access";
 import {
@@ -95,6 +96,7 @@ export default function ClientLayoutWrapper({
       <>
         {children}
         <ActionProgressIndicator />
+        <DataRefreshMotion />
         <ConnectionStatusOverlay />
         <NotificationStack />
       </>
@@ -151,6 +153,7 @@ export default function ClientLayoutWrapper({
       )}
       <ConnectionStatusOverlay />
       <ActionProgressIndicator />
+      <DataRefreshMotion />
       <NotificationStack />
     </>
   );

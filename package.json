@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "npx tsx --test lib/calcul-hs/**/*.test.ts lib/calcul-paie/**/*.test.ts"
+    "test": "npx tsx --test lib/calcul-hs/**/*.test.ts lib/calcul-paie/**/*.test.ts lib/import-excel.test.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",

@@ -55,10 +55,14 @@ export default function ActionProgressIndicator() {
         const looksLikeProcessing = /enregistrer|actualiser|exporter|importer|créer|supprimer|désactiver|activer|bannir|clôturer|restaurer|télécharger|synchroniser|valider/.test(buttonText);
         if (!isSubmit && !isMarkedAction && !looksLikeProcessing) return;
       }
+      window.dispatchEvent(new Event("fipa:data-refresh"));
       start();
     };
 
-    const handleSubmit = () => start();
+    const handleSubmit = () => {
+      window.dispatchEvent(new Event("fipa:data-refresh"));
+      start();
+    };
     const handleStart = () => start();
     const handleEnd = () => finish();
 

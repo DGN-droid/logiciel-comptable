@@ -37,6 +37,7 @@ export interface PlanningCreationInput {
   date: string;
   heureDebut: string;
   heureFin: string;
+  entrepriseNom?: string;
 }
 
 interface DonneesEntrepriseSnapshot {
@@ -185,6 +186,7 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
     if (Date.now() - dernierRafraichissementEntreprises.current < 1500) return false;
     rafraichissementEntreprisesEnCours.current = true;
     dernierRafraichissementEntreprises.current = Date.now();
+    window.dispatchEvent(new Event("fipa:data-refresh"));
     try {
       const response = await fetch("/api/entreprises");
       if (!response.ok) return false;
@@ -199,7 +201,13 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
           postes: distante.peutVoirDetails === false ? [] : (distante.postes.length > 0 ? distante.postes : locale?.postes ?? []),
         };
       }));
-      const agentsDistants = payload.entreprises.flatMap((entreprise) => entreprise.agents ?? []);
+      const agentsDistants = payload.entreprises.flatMap((entreprise) => (entreprise.agents ?? []).map((agent) => ({
+        ...agent,
+        // L'entreprise renvoyée par le serveur est la source de vérité.
+        // Cela rattache aussi correctement les anciennes données dont
+        // l'identifiant d'entreprise était absent ou obsolète.
+        entrepriseId: entreprise.id,
+      })));
       const planningsDistants = Object.assign({}, ...payload.entreprises.map((entreprise) => entreprise.plannings ?? {}));
       if (agentsDistants.length > 0) {
         setAgents((precedents) => {
@@ -414,9 +422,16 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
         notifier(payload?.error ?? "L'entreprise n'a pas pu être enregistrée pour votre compte.", "warning");
         return false;
       }
-      const payload = await response.json() as { entreprise?: Entreprise };
+      const payload = await response.json() as { entreprise?: Entreprise & { agents?: AgentComplet[]; plannings?: Record<string, SemainePlanning> } };
       if (payload.entreprise) {
         setEntreprises((prev) => prev.map((item) => item.id === entrepriseId ? { ...item, ...payload.entreprise } : item));
+        const agentsServeur = (payload.entreprise.agents ?? nouveauxAgents).map((agent) => ({ ...agent, entrepriseId }));
+        const planningsServeur = payload.entreprise.plannings ?? planningParAgent;
+        setAgents((precedents) => {
+          const ids = new Set(agentsServeur.map((agent) => agent.id));
+          return [...agentsServeur, ...precedents.filter((agent) => !ids.has(agent.id))];
+        });
+        setPlannings((precedents) => ({ ...precedents, ...planningsServeur }));
       }
       return true;
     } catch {

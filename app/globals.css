@@ -386,6 +386,18 @@ article:hover {
   animation: fipa-card-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+html.fipa-data-refreshing .fipa-card-enter,
+html.fipa-data-refreshing article,
+html.fipa-data-refreshing table {
+  animation: fipa-data-refresh 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fipa-data-refresh {
+  0% { opacity: 0.72; transform: translateY(4px) scale(0.995); filter: saturate(0.82); }
+  55% { opacity: 1; transform: translateY(0) scale(1.002); filter: saturate(1.08); }
+  100% { opacity: 1; transform: translateY(0) scale(1); filter: saturate(1); }
+}
+
 .fipa-card-enter:nth-child(2) {
   animation-delay: 100ms;
 }
@@ -421,6 +433,9 @@ article:hover {
 @media (prefers-reduced-motion: reduce) {
   .kpi-card-enter,
   .fipa-card-enter,
+  html.fipa-data-refreshing .fipa-card-enter,
+  html.fipa-data-refreshing article,
+  html.fipa-data-refreshing table,
   .fipa-action-progress,
   .fipa-action-progress-core,
   .fipa-action-progress-orbit,

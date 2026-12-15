@@ -93,13 +93,24 @@ function companyPayload(row: Record<string, unknown>, identity: Awaited<ReturnTy
   const canManage = adminCanManage || niveauAcces === "gestion";
   const canViewDetails = adminCanViewDetails || niveauAcces !== "apercu";
   const postes = Array.isArray(row.postes) ? row.postes.filter((poste): poste is string => typeof poste === "string") : [];
-  const donnees = canViewDetails && row.donnees_json && typeof row.donnees_json === "object" ? row.donnees_json : null;
+  const donneesBrutes = valeurJson(row.donnees_json);
+  const agentsBruts = valeurJson(row.agents_json);
+  const planningsBruts = valeurJson(row.plannings_json);
+  const donnees = canViewDetails && donneesBrutes && typeof donneesBrutes === "object" ? donneesBrutes : null;
   const snapshot = donnees && !Array.isArray(donnees) ? donnees as Record<string, unknown> : null;
-  const agents = canViewDetails && Array.isArray(snapshot?.agents) ? snapshot.agents : canViewDetails && Array.isArray(row.agents_json) ? row.agents_json : [];
-  const plannings = canViewDetails && snapshot?.plannings && typeof snapshot.plannings === "object" ? snapshot.plannings : canViewDetails && row.plannings_json && typeof row.plannings_json === "object" ? row.plannings_json : {};
+  const entrepriseId = String(row.entreprise_id);
+  // JSONB est normalement renvoyé comme un objet, mais certaines connexions
+  // peuvent renvoyer sa valeur sous forme de texte. Accepter les deux évite
+  // de perdre les agents au rechargement de l'entreprise.
+  const agentsColonne = normaliserAgents(agentsBruts, entrepriseId);
+  const agentsSnapshot = normaliserAgents(snapshot?.agents, entrepriseId);
+  const agents = canViewDetails ? (agentsSnapshot.length > 0 ? agentsSnapshot : agentsColonne) : [];
+  const plannings = canViewDetails && snapshot?.plannings && typeof snapshot.plannings === "object"
+    ? normaliserPlannings(snapshot.plannings, agents)
+    : canViewDetails ? normaliserPlannings(planningsBruts, agents) : {};
 
   return {
-    id: String(row.entreprise_id),
+    id: entrepriseId,
     nom: String(row.nom),
     secteur: canViewDetails ? String(row.secteur ?? "") : "",
     adresse: canViewDetails ? String(row.adresse ?? "") : "",
@@ -131,6 +142,15 @@ function normaliserNomsJoursFeries(value: unknown) {
   return Object.fromEntries(Object.entries(value).slice(0, 500).flatMap(([date, nom]) => (
     /^\d{4}-\d{2}-\d{2}$/.test(date) && typeof nom === "string" ? [[date, nom.slice(0, 160)]] : []
   )));
+}
+
+function valeurJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return value;
+  }
 }
 
 function normaliserDonnees(value: unknown, entrepriseId: string) {

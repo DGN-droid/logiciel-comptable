@@ -310,7 +310,7 @@ export default function ModalNouvelleEntreprise({ isOpen, onClose, regimesDispon
                       )}
                     </label>
                     <label><span className={labelClass}>Durée hebdomadaire *</span><input required type="number" min="20" max="60" step="0.5" value={agent.dureeReferenceSemaine} onChange={(event) => modifierAgent(index, "dureeReferenceSemaine", event.target.value)} className={inputClass} /></label>
-                    <label><span className={labelClass}>Salaire mensuel (FCFA)</span><input type="number" min="0" step="1000" value={agent.salaireBaseMensuel} onChange={(event) => modifierAgent(index, "salaireBaseMensuel", event.target.value)} placeholder="Facultatif" className={inputClass} /></label>
+                    <label><span className={labelClass}>Salaire mensuel (FCFA)</span><input type="number" min="0" step="1" value={agent.salaireBaseMensuel} onChange={(event) => modifierAgent(index, "salaireBaseMensuel", event.target.value)} placeholder="Facultatif" className={inputClass} /></label>
                     <label><span className={labelClass}>Inclure les HS dans la paie</span><select value={agent.inclureHeuresSupDansPaie} onChange={(event) => modifierAgent(index, "inclureHeuresSupDansPaie", event.target.value)} className={inputClass + " bg-white"}><option value="non-defini">Paie non définie</option><option value="oui">Oui</option><option value="non">Non</option></select></label>
                     <label><span className={labelClass}>Statut</span><select value={agent.statut} onChange={(event) => modifierAgent(index, "statut", event.target.value)} className={inputClass + " bg-white"}><option value="Actif">Actif</option><option value="Inactif">Inactif</option></select></label>
                   </div>
