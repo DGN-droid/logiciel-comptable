@@ -118,12 +118,12 @@ export default function CalendrierPage() {
         </section>
 
         <aside className="space-y-6">
-          <section className="fipa-card-enter rounded-[26px] border border-gray-100 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-md">
+          <section className="fipa-card-enter dark-surface-card rounded-[26px] border border-gray-100 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-md">
             <div className="flex items-center justify-between gap-3 mb-3"><div><p className="text-xs text-gray-500 uppercase font-semibold">Date sélectionnée</p><h2 className="font-bold text-gray-900 capitalize mt-1">{afficherDate(dateReference)}</h2></div>{peutGererEntreprise && <button type="button" onClick={() => setFerieOuvert(true)} className="p-2 rounded-lg text-[#1c6943] bg-emerald-50 hover:bg-emerald-100" title="Déclarer un jour férié"><Plus className="w-5 h-5" /></button>}</div>
             <p className="text-sm text-gray-600">{joursFeries.includes(dateReference) ? "Cette date est déclarée fériée." : "Cette date est un jour ouvré selon le calendrier déclaré."}</p>
           </section>
 
-          <section className="fipa-card-enter rounded-[26px] border border-gray-100 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-md">
+          <section className="fipa-card-enter dark-surface-card rounded-[26px] border border-gray-100 bg-white p-5 shadow-sm transition-shadow duration-300 hover:shadow-md">
             <div className="flex items-center justify-between mb-4"><h2 className="font-bold text-gray-900">Notes de la période</h2><span className="text-xs text-gray-500">{notesDuMois.length}</span></div>
             <div className="space-y-3">
               {notesDuMois.length === 0 ? <p className="text-sm text-gray-500">Aucune note pour ce mois.</p> : notesDuMois.map((note) => <article key={note.id} className="fipa-list-item rounded-lg border border-gray-100 bg-gray-50 p-3"><div className="flex items-start justify-between gap-2"><div><h3 className="text-sm font-semibold text-gray-900">{note.titre}</h3><p className="text-[11px] text-[#264387] mt-1">{note.categorie} · {note.dateDebut} → {note.dateFin}</p></div>{peutGererEntreprise && <button type="button" onClick={() => supprimerNotePeriode(note.id)} className="p-1 text-gray-400 hover:text-red-600" title="Supprimer la note"><Trash2 className="w-4 h-4" /></button>}</div><p className="text-xs text-gray-600 mt-2 whitespace-pre-wrap">{note.contenu}</p></article>)}

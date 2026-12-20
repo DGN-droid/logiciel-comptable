@@ -66,6 +66,14 @@ button:not(:disabled) {
   transition: transform 200ms ease, box-shadow 200ms ease, background-color 200ms ease, border-color 200ms ease, color 200ms ease;
 }
 
+/* Les actions principales du dashboard conservent leur forme historique. */
+/* Priorité maximale : ces deux actions gardent la forme historique du dashboard. */
+#dashboard-header-actions button.dashboard-header-button,
+#dashboard-header-actions button.dashboard-header-button:hover,
+#dashboard-header-actions button.dashboard-header-button:disabled {
+  border-radius: 8px !important;
+}
+
 button:not(:disabled):hover {
   transform: translateY(-1px);
 }
@@ -462,8 +470,72 @@ html.dark body {
   color: #e5e7eb;
 }
 
+/* Cohérence des éléments qui utilisent les tons slate/indigo dans les modales
+   et les messages d'information. Les couleurs métier de la sidebar restent
+   volontairement inchangées. */
+html.dark .text-slate-900,
+html.dark .text-slate-800,
+html.dark .text-slate-700 {
+  color: #eef2f7 !important;
+}
+
+html.dark .text-slate-600,
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: #aab7c9 !important;
+}
+
+html.dark [class*="bg-slate-50"],
+html.dark [class*="bg-slate-100"] {
+  background-color: #1a2535 !important;
+}
+
+html.dark [class*="border-slate-"] {
+  border-color: #46566b !important;
+}
+
+html.dark [class*="bg-indigo-50"] {
+  background-color: #202b48 !important;
+}
+
+html.dark [class*="border-indigo-"] {
+  border-color: #465d94 !important;
+}
+
+html.dark .text-indigo-700,
+html.dark .text-indigo-800,
+html.dark .text-indigo-900 {
+  color: #b4c7f0 !important;
+}
+
+html.dark [class*="border-blue-"] {
+  border-color: #45678e !important;
+}
+
+html.dark [class*="border-emerald-"] {
+  border-color: #39755d !important;
+}
+
+html.dark [class*="border-amber-"] {
+  border-color: #8b6b35 !important;
+}
+
+html.dark [class*="border-red-"] {
+  border-color: #8b4b55 !important;
+}
+
+html.dark [class*="via-white"] {
+  background-image: linear-gradient(to right, #182b42, #182334, #16372f) !important;
+}
+
 html.dark .bg-white {
   background-color: #182334 !important;
+}
+
+html.dark .dark-surface-card {
+  background-color: #182334 !important;
+  border-color: #344255 !important;
+  color: #eef2f7 !important;
 }
 
 html.dark .bg-gray-50,
@@ -672,8 +744,48 @@ html.dark article:hover {
   box-shadow: 0 8px 18px rgba(0, 0, 0, 0.22);
 }
 
-html.dark aside {
+html.dark .fipa-sidebar {
   background: linear-gradient(to bottom, #185a3c, #154c36 52%, #123e2e) !important;
+}
+
+html.dark .fipa-sidebar .bg-white {
+  background-color: #ffffff !important;
+}
+
+html.dark .text-emerald-900 {
+  color: #b4e4ca !important;
+}
+
+html.dark .text-emerald-800 {
+  color: #a5dcbf !important;
+}
+
+html.dark .dashboard-closed-banner {
+  background-color: #16372f !important;
+  border-color: #39755d !important;
+}
+
+html.dark .dashboard-closed-banner button {
+  background-color: #182334 !important;
+  border-color: #39755d !important;
+  color: #b4e4ca !important;
+}
+
+html.dark .dashboard-access-banner {
+  color: #b4c7f0 !important;
+}
+
+html.dark .dashboard-access-banner[data-access-level="gestion"] {
+  background-color: #16372f !important;
+  border-color: #39755d !important;
+  color: #b4e4ca !important;
+}
+
+html.dark .dashboard-access-banner[data-access-level="consultation"],
+html.dark .dashboard-access-banner[data-access-level="apercu"] {
+  background-color: #202b48 !important;
+  border-color: #465d94 !important;
+  color: #b4c7f0 !important;
 }
 
 html.dark [class*="bg-[#1c6943]"] {

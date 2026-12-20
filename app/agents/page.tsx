@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useRouter } from "next/navigation";
 import { useDonnees } from "@/contexts/DonneesContext";
 import { StatutAgent } from "@/lib/agents-data";
 import { PrimeAgent } from "@/lib/donnees-mock";
@@ -10,6 +11,7 @@ import { Building2, UserPlus, Search, Pencil, Trash2 } from "lucide-react";
 import ModalNouvelleEntreprise from "@/components/ModalNouvelleEntreprise";
 
 export default function AgentsPage() {
+  const router = useRouter();
   const {
     agentsEntreprise,
     ajouterAgent,
@@ -277,7 +279,14 @@ export default function AgentsPage() {
         isOpen={isEntrepriseModalOpen}
         onClose={() => setIsEntrepriseModalOpen(false)}
         regimesDisponibles={regimesPourAjout}
-        onSave={(entreprise, agentsNouveaux) => ajouterEntreprise(entreprise, agentsNouveaux)}
+        onSave={async (entreprise, agentsNouveaux) => {
+          const created = await ajouterEntreprise(entreprise, agentsNouveaux);
+          if (created) {
+            setIsEntrepriseModalOpen(false);
+            router.push("/plannings");
+          }
+          return created;
+        }}
       />
     </div>
   );

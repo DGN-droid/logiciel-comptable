@@ -379,23 +379,35 @@ export function DonneesProvider({ children }: { children: React.ReactNode }) {
       statut: nouveau.statut,
       joursTravail: [...nouveau.joursTravail],
     }));
-    const planningVide = (): SemainePlanning => ({
-      lun: { date: "2026-07-27", creneaux: [] },
-      mar: { date: "2026-07-28", creneaux: [] },
-      mer: { date: "2026-07-29", creneaux: [] },
-      jeu: { date: "2026-07-30", creneaux: [] },
-      ven: { date: "2026-07-31", creneaux: [] },
-      sam: { date: "2026-08-01", creneaux: [] },
-      dim: { date: "2026-08-02", creneaux: [] },
-    });
+    const dateLocale = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+    const lundiDeLaSemaine = (dateIso: string) => {
+      const [annee, mois, jour] = dateIso.split("-").map(Number);
+      const date = new Date(annee, (mois || 1) - 1, jour || 1);
+      date.setDate(date.getDate() - ((date.getDay() + 6) % 7));
+      return date;
+    };
+    const dateReference = planningsImportes[0]?.date || "2026-07-27";
+    const planningVide = (dateDeReference = dateReference): SemainePlanning => {
+      const lundi = lundiDeLaSemaine(dateDeReference);
+      const dates = Array.from({ length: 7 }, (_, index) => {
+        const date = new Date(lundi);
+        date.setDate(lundi.getDate() + index);
+        return dateLocale(date);
+      });
+      return {
+        lun: { date: dates[0], creneaux: [] },
+        mar: { date: dates[1], creneaux: [] },
+        mer: { date: dates[2], creneaux: [] },
+        jeu: { date: dates[3], creneaux: [] },
+        ven: { date: dates[4], creneaux: [] },
+        sam: { date: dates[5], creneaux: [] },
+        dim: { date: dates[6], creneaux: [] },
+      };
+    };
 
     setEntreprises((prev) => [entreprise, ...prev]);
     setEntrepriseSelectionneeId(entrepriseId);
     setAgents((prev) => [...nouveauxAgents, ...prev]);
-    setPlannings((prev) => ({
-      ...prev,
-      ...Object.fromEntries(nouveauxAgents.map((agent) => [agent.id, planningVide()])),
-    }));
     const planningParAgent = Object.fromEntries(nouveauxAgents.map((agent) => [agent.id, planningVide()]));
     for (const planningImporte of planningsImportes) {
       const agent = nouveauxAgents.find((candidat) => candidat.nomComplet.trim().toLowerCase() === planningImporte.agentNomComplet.trim().toLowerCase());

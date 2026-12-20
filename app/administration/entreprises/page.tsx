@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Building2, RefreshCw, UserCog } from "lucide-react";
 import ConfirmDialog from "@/components/ConfirmDialog";
 import InlineLoadingAnimation from "@/components/InlineLoadingAnimation";
@@ -26,6 +27,7 @@ function niveauAccesLabel(value?: string) {
 }
 
 export default function AdministrationEntreprisesPage() {
+  const router = useRouter();
   const { isAdmin, isPrimaryAdmin, hasAdminPermission, isLoading: accessLoading } = useUserAccess();
   const { entreprises, notifier, rafraichirEntreprises, ajouterEntreprise } = useDonnees();
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -151,6 +153,8 @@ export default function AdministrationEntreprisesPage() {
           if (!created) return;
           await rafraichirEntreprises();
           notifier("Entreprise créée. Vous pouvez maintenant l’affecter à un utilisateur.", "success");
+          setIsEntrepriseModalOpen(false);
+          router.push("/plannings");
         }}
       />
 

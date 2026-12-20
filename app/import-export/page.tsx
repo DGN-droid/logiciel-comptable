@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
-import { ArrowDownToLine, ArrowUpFromLine, CheckCircle2, FileCode2, FileSpreadsheet, FileText, Info, Loader2, UploadCloud, X } from "lucide-react";
+import { ArrowDownToLine, ArrowUpFromLine, CalendarDays, CheckCircle2, FileSpreadsheet, FileText, Info, Loader2, UploadCloud, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import * as XLSX from "xlsx-js-style";
 import { useDonnees, type AgentCreationInput, type PlanningCreationInput } from "@/contexts/DonneesContext";
 import { enregistrerExportHistorique } from "@/lib/historique-exports";
@@ -10,6 +11,7 @@ import { envoyerFichierVersNeon } from "@/lib/fichiers-client";
 import { memoriserFichierGenere } from "@/lib/fichiers-generes";
 import { enregistrerFichierDansDossierLocal, sauvegarderFichierImporteLocalement } from "@/lib/stockage-local";
 import { lireClasseurExcel } from "@/lib/import-excel";
+import { extraireBlocsDepuisExcel, extraireBlocsDepuisHtml, extraireBlocsDepuisPdf, lirePlanningGrille, type PlanningGrilleBloc, type PlanningPdfPage } from "@/lib/import-planning-grille";
 import { demarrerImport, lireHistoriqueImports, mettreAJourImport, type ImportCompanySummary, type ImportHistoryItem } from "@/lib/imports-client";
 import ModalNouvelleEntreprise from "@/components/ModalNouvelleEntreprise";
 import type { Entreprise } from "@/lib/donnees-mock";
@@ -550,15 +552,18 @@ async function analyserDonnees(fileName: string, format: string, headers: string
   const flexibleAgentIndex = dictionnaireAgentIndex >= 0 ? dictionnaireAgentIndex : agentIndex >= 0 ? agentIndex : headers.findIndex((header) => hasMatriculeHeader && /^(nom|identite|identite complete|personnel|collaborateur|salarie)$/i.test(normaliser(header)));
   const lignesAgents: Array<{ agent: AgentCreationInput; row: PreviewRow }> = [];
   const agentsFromRows: AgentCreationInput[] = [];
+  // Les champs absents restent absents : aucune valeur historique n'est
+  // fabriquée pendant l'import.
+  const preserveMissingGridFields = true;
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index];
     const nom = flexibleAgentIndex >= 0 ? row[flexibleAgentIndex]?.trim() : "";
     if (nom && !/^(nom|agent|personnel)$/i.test(nom)) {
       const dureeText = valeurDansLigne(headers, row, ["duree", "durée", "semaine", "heures hebdo"]);
-      const duree = Number((dureeText.match(/[0-9]+(?:[.,][0-9]+)?/)?.[0] ?? "40").replace(",", "."));
-      const poste = valeurDansLigne(headers, row, ["poste", "role", "rôle", "fonction"]) || "Administratif";
-      const regime = valeurDansLigne(headers, row, ["regime", "régime", "equivalence", "équivalence"]) || "Standard";
-      const matricule = valeurDansLigne(headers, row, ["matricule", "identifiant", "id"]) || `IMP-${index + 1}`;
+      const duree = Number((dureeText.match(/[0-9]+(?:[.,][0-9]+)?/)?.[0] ?? "").replace(",", "."));
+      const poste = valeurDansLigne(headers, row, ["poste", "role", "rôle", "fonction"]) || (preserveMissingGridFields ? "" : "Administratif");
+      const regime = valeurDansLigne(headers, row, ["regime", "régime", "equivalence", "équivalence"]) || (preserveMissingGridFields ? "" : "Standard");
+      const matricule = valeurDansLigne(headers, row, ["matricule", "identifiant", "id"]) || (preserveMissingGridFields ? "" : `IMP-${index + 1}`);
       const salaireText = valeurDansLigne(headers, row, ["salaire", "paie"]);
       const salaire = Number(salaireText.replace(/[^0-9.,]/g, "").replace(",", "."));
       const agent: AgentCreationInput = {
@@ -566,7 +571,7 @@ async function analyserDonnees(fileName: string, format: string, headers: string
         matricule,
         poste,
         libelleRegime: regime,
-        dureeReferenceSemaine: Number.isFinite(duree) && duree >= 20 && duree <= 60 ? duree : 40,
+        dureeReferenceSemaine: Number.isFinite(duree) && duree >= 20 && duree <= 60 ? duree : 0,
         salaireBaseMensuel: Number.isFinite(salaire) && salaire > 0 ? salaire : null,
         primes: [],
         inclureHeuresSupDansPaie: null,
@@ -688,6 +693,22 @@ async function analyserDonnees(fileName: string, format: string, headers: string
   return { fileName, format, headers: affichageHeaders, rows: affichageRows, entreprises, entreprise: entreprises[0]?.nom ?? entreprise, secteurActivite: entreprises[0]?.secteurActivite ?? secteurActivite, agents, plannings, roles, horairesDetectes: Math.max(horairesDetectes, horairesComplets), reglesIgnorees, validationIssues };
 }
 
+function appliquerApercuGrille(resultat: ImportPreview, grille: {
+  headers: string[];
+  rows: string[][];
+  rowsParEntreprise: Record<string, string[][]>;
+}) {
+  return {
+    ...resultat,
+    headers: grille.headers,
+    rows: grille.rows,
+    entreprises: resultat.entreprises.map((groupe) => ({
+      ...groupe,
+      rows: grille.rowsParEntreprise[normaliser(groupe.nom) || "entreprise-importee"] ?? [],
+    })),
+  };
+}
+
 type ImportProgressCallback = (progress: number, message: string) => void;
 
 function laisserRespirerLeNavigateur() {
@@ -714,6 +735,15 @@ async function lireFichier(file: File, onProgress: ImportProgressCallback = () =
       ?? premiereFeuille;
     const tousLesTextes = feuilles.map((feuille) => `${feuille.sheetName}\n${feuille.rawRows.map((row) => row.map((cell) => String(cell ?? "")).join(" | ")).join("\n")}`).join("\n");
     const texteAnalyse = tousLesTextes;
+    const blocsGrille: PlanningGrilleBloc[] = feuilles.flatMap((feuille) => extraireBlocsDepuisExcel(feuille.rawRows));
+    const grille = lirePlanningGrille(blocsGrille, texteAnalyse);
+    if (grille.detecte) {
+      onProgress(75, "Vérification de la grille PDMA et des horaires…");
+      await laisserRespirerLeNavigateur();
+      const resultat = appliquerApercuGrille(await analyserDonnees(file.name, "Excel", grille.agentHeaders, grille.agentRows, texteAnalyse, grille.plannings.length, grille.plannings, onProgress), grille);
+      onProgress(100, "Lecture Excel terminée.");
+      return resultat;
+    }
     const planningRows = feuilles.flatMap((feuille) => extrairePlanningsDepuisTable(feuille.planning.headers, feuille.planning.data));
     const planningCount = planningRows.length || feuilles.reduce((total, feuille) => total + feuille.planning.data.length, 0);
     onProgress(75, "Vérification des agents et des horaires…");
@@ -737,6 +767,15 @@ async function lireFichier(file: File, onProgress: ImportProgressCallback = () =
     onProgress(35, "Lecture du document Word…");
     const mammoth = await import("mammoth");
     const result = await mammoth.extractRawText({ arrayBuffer: buffer });
+    const htmlResult = await mammoth.convertToHtml({ arrayBuffer: buffer });
+    const grille = lirePlanningGrille(extraireBlocsDepuisHtml(htmlResult.value), result.value);
+    if (grille.detecte) {
+      onProgress(75, "Vérification de la grille PDMA et des horaires Word…");
+      await laisserRespirerLeNavigateur();
+      const resultat = appliquerApercuGrille(await analyserDonnees(file.name, "Word", grille.agentHeaders, grille.agentRows, result.value, grille.plannings.length, grille.plannings, onProgress), grille);
+      onProgress(100, "Lecture Word terminée.");
+      return resultat;
+    }
     const table = convertirTexteRobuste(result.value);
     onProgress(75, "Vérification des tableaux Word…");
     await laisserRespirerLeNavigateur();
@@ -753,6 +792,7 @@ async function lireFichier(file: File, onProgress: ImportProgressCallback = () =
     pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/legacy/build/pdf.worker.min.mjs", import.meta.url).toString();
     const document = await pdfjs.getDocument({ data: new Uint8Array(buffer), useWorkerFetch: false }).promise;
     let text = "";
+    const pdfPages: PlanningPdfPage[] = [];
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
       const page = await document.getPage(pageNumber);
       const content = await page.getTextContent();
@@ -770,11 +810,20 @@ async function lireFichier(file: File, onProgress: ImportProgressCallback = () =
         line.items.push({ x, value: item.str.trim() });
       }
       lines.sort((left, right) => right.y - left.y);
+      pdfPages.push({ lines });
       text += `${lines.map((line) => line.items.sort((left, right) => left.x - right.x).map((item) => item.value).join(" ")).join("\n")}\n`;
       onProgress(25 + Math.round((pageNumber / Math.max(document.numPages, 1)) * 50), `Lecture de la page ${pageNumber} sur ${document.numPages}…`);
       await laisserRespirerLeNavigateur();
     }
     onProgress(80, "Analyse des tableaux PDF…");
+    const grille = lirePlanningGrille(extraireBlocsDepuisPdf(pdfPages), text);
+    if (grille.detecte) {
+      onProgress(85, "Vérification de la grille PDMA et des horaires PDF…");
+      await laisserRespirerLeNavigateur();
+      const resultat = appliquerApercuGrille(await analyserDonnees(file.name, "PDF", grille.agentHeaders, grille.agentRows, text, grille.plannings.length, grille.plannings, onProgress), grille);
+      onProgress(100, "Lecture PDF terminée.");
+      return resultat;
+    }
     const table = convertirTexteRobuste(text);
     const resultat = await analyserDonnees(file.name, "PDF", table.headers, table.data, text, undefined, extrairePlanningsDepuisTexteRobuste(text), onProgress);
     onProgress(100, "Lecture PDF terminée.");
@@ -785,6 +834,7 @@ async function lireFichier(file: File, onProgress: ImportProgressCallback = () =
 
 export default function ImportExportPage() {
   const { entrepriseSelectionnee, agentsEntreprise, entreprises, ajouterEntreprise, rafraichirEntreprises, notifier } = useDonnees();
+  const router = useRouter();
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [isReading, setIsReading] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState(0);
@@ -792,6 +842,7 @@ export default function ImportExportPage() {
   const [showFormatGuide, setShowFormatGuide] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [planningEntrepriseCreee, setPlanningEntrepriseCreee] = useState<{ nom: string; agents: number; horaires: number } | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [nomEntrepriseImport, setNomEntrepriseImport] = useState("");
   const [secteurActiviteImport, setSecteurActiviteImport] = useState("");
@@ -803,6 +854,12 @@ export default function ImportExportPage() {
   const [secteursEntreprisesImport, setSecteursEntreprisesImport] = useState<Record<string, string>>({});
   const [historiqueImports, setHistoriqueImports] = useState<ImportHistoryItem[]>([]);
   const [historiqueImportsOuvert, setHistoriqueImportsOuvert] = useState(false);
+  const [modelePlanningTitre, setModelePlanningTitre] = useState("PLANNING DU PERSONNEL DE [NOM DE L’ENTREPRISE : Secteur d'activité]");
+  const [modelePlanningSemaine, setModelePlanningSemaine] = useState("SEMAINE DU LUNDI [DATE DE DÉBUT] AU DIMANCHE [DATE DE FIN]");
+  const [modelePlanningLignes, setModelePlanningLignes] = useState<string[][]>(() => Array.from({ length: 5 }, () => Array.from({ length: 8 }, () => "")));
+  const [modelePlanningRoleActif, setModelePlanningRoleActif] = useState(false);
+  const [semaineDebutModele, setSemaineDebutModele] = useState("");
+  const [nombreSemainesModele, setNombreSemainesModele] = useState(1);
 
   useEffect(() => {
     void lireHistoriqueImports().then(setHistoriqueImports).catch(() => undefined);
@@ -855,6 +912,7 @@ export default function ImportExportPage() {
     setAnalysisMessage("Analyse du document en cours… L’application lit les données et prépare leur vérification.");
     setError("");
     setMessage("");
+    setPlanningEntrepriseCreee(null);
     const lenteurTimer = window.setTimeout(() => {
       setAnalysisMessage("La lecture prend plus de temps que prévu. Le fichier est volumineux ; l’application poursuit l’analyse.");
     }, 8000);
@@ -940,14 +998,6 @@ export default function ImportExportPage() {
     void enregistrerExportHistorique({ fileName, exportType: "import-export", periodLabel: entrepriseSelectionnee?.nom ?? "Import / Export", fileSizeBytes: size, fichier, entrepriseId: entrepriseSelectionnee?.id });
   };
 
-  const exporterXml = () => {
-    const rows = agentsEntreprise.map((agent) => `  <agent><nom>${echapperXml(agent.nomComplet)}</nom><matricule>${echapperXml(agent.matricule)}</matricule><poste>${echapperXml(agent.poste)}</poste><regime>${echapperXml(agent.libelleRegime)}</regime><duree>${agent.dureeReferenceSemaine}</duree><statut>${agent.statut}</statut></agent>`).join("\n");
-    const content = `<?xml version="1.0" encoding="UTF-8"?>\n<entreprise nom="${echapperXml(entrepriseSelectionnee?.nom ?? "")}" secteur="${echapperXml(entrepriseSelectionnee?.secteur ?? "")}">\n  <secteurActivite>${echapperXml(entrepriseSelectionnee?.secteur ?? "")}</secteurActivite>\n${rows}\n</entreprise>`;
-    const fileName = `${entrepriseSelectionnee?.nom ?? "entreprise"}-export.xml`;
-    const blob = new Blob([content], { type: "application/xml;charset=utf-8" });
-    enregistrerHistorique(fileName, telechargerBlob(blob, fileName), blob);
-  };
-
   const exporterWord = async () => {
     const { Document, Packer, Paragraph, Table, TableCell, TableRow } = await import("docx");
     const table = new Table({ rows: exportRows.map((row) => new TableRow({ children: row.map((cell) => new TableCell({ children: [new Paragraph(String(cell ?? ""))] })) })) });
@@ -980,27 +1030,72 @@ export default function ImportExportPage() {
     enregistrerHistorique(fileName, size);
   };
 
+  const modifierCelluleModelePlanning = (ligne: number, colonne: number, valeur: string) => {
+    setModelePlanningLignes((lignes) => lignes.map((ancienneLigne, indexLigne) => indexLigne === ligne
+      ? ancienneLigne.map((ancienneValeur, indexColonne) => indexColonne === colonne ? valeur : ancienneValeur)
+      : ancienneLigne));
+  };
+
+  const basculerColonneRoleModele = () => {
+    setModelePlanningRoleActif((actif) => {
+      setModelePlanningLignes((lignes) => actif
+        ? lignes.map((ligne) => [ligne[0] ?? "", ...ligne.slice(2)])
+        : lignes.map((ligne) => [ligne[0] ?? "", "", ...ligne.slice(1)]));
+      return !actif;
+    });
+  };
+
   const exporterModeleImportComplet = () => {
     const workbook = XLSX.utils.book_new();
-    const headers = ["Entreprise", "Secteur d'activité", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut", "Jour", "Date", "Heure de début", "Heure de fin"];
-    const lignesLibres = Array.from({ length: 100 }, () => Array.from({ length: headers.length }, () => ""));
-    const sheet = XLSX.utils.aoa_to_sheet([headers, ...lignesLibres]);
-    const styliserFeuille = (worksheet: XLSX.WorkSheet, largeurColonnes: number[]) => {
-      worksheet["!cols"] = largeurColonnes.map((wch) => ({ wch }));
-      worksheet["!autofilter"] = { ref: `A1:${XLSX.utils.encode_col(largeurColonnes.length - 1)}101` };
-      worksheet["!freeze"] = { xSplit: 0, ySplit: 1 };
-      for (let column = 0; column < largeurColonnes.length; column += 1) {
-        const cell = XLSX.utils.encode_cell({ r: 0, c: column });
-        if (worksheet[cell]) worksheet[cell].s = { fill: { fgColor: { rgb: "1C6943" } }, font: { bold: true, color: { rgb: "FFFFFF" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true } };
+    const entetes = ["HORAIRE", ...(modelePlanningRoleActif ? ["RÔLE"] : []), "LUNDI", "MARDI", "MERCREDI", "JEUDI", "VENDREDI", "SAMEDI", "DIMANCHE"];
+    const formatDate = (date: Date) => `${String(date.getDate()).padStart(2, "0")} ${date.toLocaleDateString("fr-FR", { month: "long" })} ${date.getFullYear()}`;
+    const lignes: string[][] = [];
+    for (let semaineIndex = 0; semaineIndex < nombreSemainesModele; semaineIndex += 1) {
+      const titre = modelePlanningTitre.trim() || "PLANNING DU PERSONNEL DE [NOM DE L’ENTREPRISE : Secteur d'activité]";
+      let libelleSemaine = modelePlanningSemaine.trim() || "SEMAINE DU LUNDI [DATE DE DÉBUT] AU DIMANCHE [DATE DE FIN]";
+      if (semaineDebutModele) {
+        const debut = new Date(`${semaineDebutModele}T12:00:00`);
+        const joursDepuisLundi = (debut.getDay() + 6) % 7;
+        debut.setDate(debut.getDate() - joursDepuisLundi + semaineIndex * 7);
+        const fin = new Date(debut);
+        fin.setDate(fin.getDate() + 6);
+        libelleSemaine = `SEMAINE DU LUNDI ${formatDate(debut)} AU DIMANCHE ${formatDate(fin)}`;
       }
-    };
-    styliserFeuille(sheet, [24, 22, 28, 16, 24, 26, 22, 20, 14, 14, 16, 20, 18]);
-    XLSX.utils.book_append_sheet(workbook, sheet, "Import");
-    const fileName = "modele-import-entreprise-planning.xlsx";
+      lignes.push([titre], [libelleSemaine], entetes, ...modelePlanningLignes.map((ligne) => [...ligne]));
+      if (semaineIndex < nombreSemainesModele - 1) lignes.push([]);
+    }
+    const sheet = XLSX.utils.aoa_to_sheet(lignes);
+    sheet["!cols"] = [24, ...Array.from({ length: entetes.length - 1 }, () => 22)].map((wch) => ({ wch }));
+    sheet["!freeze"] = { xSplit: 1, ySplit: 3 };
+    sheet["!rows"] = lignes.map((ligne) => ({ hpt: ligne[0] === "HORAIRE" ? 30 : 22 }));
+    sheet["!merges"] = lignes.flatMap((ligne, rowIndex) => {
+      const first = String(ligne[0] ?? "");
+      return (/^PLANNING DU PERSONNEL DE/i.test(first) || /^SEMAINE DU/i.test(first))
+        ? [{ s: { r: rowIndex, c: 0 }, e: { r: rowIndex, c: entetes.length - 1 } }]
+        : [];
+    });
+    for (let row = 0; row < lignes.length; row += 1) {
+      const first = String(lignes[row]?.[0] ?? "");
+      const isTitle = /^PLANNING DU PERSONNEL DE/i.test(first);
+      const isWeek = /^SEMAINE DU/i.test(first);
+      const isHeader = first === "HORAIRE";
+      for (let column = 0; column < entetes.length; column += 1) {
+        const cell = XLSX.utils.encode_cell({ r: row, c: column });
+        if (sheet[cell]) sheet[cell].s = isHeader
+          ? { fill: { fgColor: { rgb: "1C6943" } }, font: { bold: true, color: { rgb: "FFFFFF" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: { bottom: { style: "thin", color: { rgb: "A7B8CE" } } } }
+          : isTitle
+            ? { fill: { fgColor: { rgb: "DDEFE5" } }, font: { bold: true, color: { rgb: "264387" }, sz: 14 }, alignment: { vertical: "center", wrapText: true } }
+            : isWeek
+              ? { fill: { fgColor: { rgb: "EEF4FF" } }, font: { bold: true, color: { rgb: "264387" } }, alignment: { vertical: "center", wrapText: true } }
+              : { alignment: { vertical: "center", wrapText: true }, border: { bottom: { style: "hair", color: { rgb: "D9E1EA" } } } };
+      }
+    }
+    XLSX.utils.book_append_sheet(workbook, sheet, "Planning");
+    const fileName = "modele-import-planning.xlsx";
     const content = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
     const size = telechargerBlob(new Blob([content], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), fileName);
     enregistrerHistorique(fileName, size);
-    notifier("Modèle Excel téléchargé sur une seule feuille Import.", "success");
+    notifier(`${nombreSemainesModele} semaine${nombreSemainesModele > 1 ? "s" : ""} exportée${nombreSemainesModele > 1 ? "s" : ""} dans le modèle Excel.`, "success");
   };
 
   const ouvrirCreationDepuisImport = (eventOuIndex?: number | MouseEvent<HTMLButtonElement>) => {
@@ -1030,11 +1125,13 @@ export default function ImportExportPage() {
       await rafraichirEntreprises();
       notifier(`Entreprise « ${entreprise.nom} » créée avec ${agents.length} agent${agents.length > 1 ? "s" : ""}.`, "success");
       setMessage("Entreprise créée après validation. Les règles de calcul n’ont pas été modifiées.");
+      setPlanningEntrepriseCreee({ nom: entreprise.nom, agents: agents.length, horaires: plannings.length });
       const groupe = preview?.entreprises[entrepriseImportSelectionnee];
       if (groupe) setEntreprisesImportCreees((precedentes) => Array.from(new Set([...precedentes, groupe.key])));
       void lireHistoriqueImports().then(setHistoriqueImports).catch(() => undefined);
       if (importSessionId) void mettreAJourImport(importSessionId, { status: "completed", progressPercent: 100, eventType: "completed", eventMessage: `Entreprise « ${entreprise.nom} » créée après vérification.` }).catch(() => undefined);
       setIsCreationModalOpen(false);
+      router.push("/plannings");
     } finally {
       setIsCreating(false);
     }
@@ -1070,6 +1167,8 @@ export default function ImportExportPage() {
 
   const importBloqueParErreur = preview?.validationIssues.some((issue) => issue.severity === "error") ?? false;
 
+  const entetesModelePlanning = ["HORAIRE", ...(modelePlanningRoleActif ? ["RÔLE"] : []), "LUNDI", "MARDI", "MERCREDI", "JEUDI", "VENDREDI", "SAMEDI", "DIMANCHE"];
+
   return (
     <div className="mx-auto flex w-full max-w-[1500px] flex-col gap-7 p-6 md:p-8">
       <header className="border-b border-gray-200/60 pb-6">
@@ -1077,7 +1176,17 @@ export default function ImportExportPage() {
         <p className="mt-1 text-sm font-medium text-gray-600">Importez des données vérifiables ou exportez les informations de l’entreprise dans le format souhaité.</p>
       </header>
 
-      {(message || error) && <div className={`rounded-2xl border px-5 py-4 text-sm font-medium ${error ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-[#1c6943]"}`}>{error || message}</div>}
+      {(message || error) && <div className={`rounded-2xl border px-5 py-4 text-sm font-medium ${error ? "border-red-200 bg-red-50 text-red-700" : "border-emerald-200 bg-emerald-50 text-[#1c6943]"}`}>
+        <div>{error || message}</div>
+        {!error && planningEntrepriseCreee && <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          <span>
+            {planningEntrepriseCreee.horaires > 0
+              ? `${planningEntrepriseCreee.horaires} créneau${planningEntrepriseCreee.horaires > 1 ? "x" : ""} intégré${planningEntrepriseCreee.horaires > 1 ? "s" : ""} au planning de ${planningEntrepriseCreee.agents} agent${planningEntrepriseCreee.agents > 1 ? "s" : ""}.`
+              : "Aucun créneau horaire n’a été fourni dans ce fichier."}
+          </span>
+          {planningEntrepriseCreee.horaires > 0 && <button type="button" onClick={() => router.push("/plannings")} className="inline-flex items-center gap-2 rounded-xl bg-[#1c6943] px-3 py-2 font-semibold text-white transition hover:bg-[#155435]"><CalendarDays className="h-4 w-4" />Consulter le planning des agents ajoutés</button>}
+        </div>}
+      </div>}
       {isReading && <div role="status" aria-live="polite" className="rounded-2xl border border-blue-200 bg-gradient-to-r from-blue-50 via-white to-emerald-50 px-5 py-4 text-sm font-semibold text-[#264387] shadow-sm">
         <div className="flex items-center gap-3"><span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white text-[#1c6943] shadow-sm"><Loader2 className="h-5 w-5 animate-spin" /><span className="absolute h-2 w-2 rounded-full bg-emerald-400 animate-ping" /></span><span className="min-w-0 flex-1">{analysisMessage}</span><span className="tabular-nums text-xs font-bold">{analysisProgress}%</span></div>
         <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-blue-100" aria-label={`Progression de l’analyse : ${analysisProgress}%`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={analysisProgress}><div className="relative h-full rounded-full bg-gradient-to-r from-[#264387] via-[#3887c9] to-[#1c6943] transition-[width] duration-500 ease-out" style={{ width: `${analysisProgress}%` }}><span className="absolute inset-y-0 right-0 w-20 -translate-x-2 bg-white/40 blur-sm animate-pulse" /></div></div>
@@ -1094,7 +1203,6 @@ export default function ImportExportPage() {
           <div className="flex items-start gap-4"><div className="rounded-2xl bg-emerald-50 p-3 text-[#1c6943]"><ArrowUpFromLine className="h-6 w-6" /></div><div><h2 className="font-semibold text-gray-900">Exporter les données</h2><p className="mt-1 text-sm leading-6 text-gray-600">Export de l’entreprise sélectionnée et de ses agents. Les règles de calcul ne sont jamais exportées comme configuration modifiable.</p></div></div>
           <div className="mt-6 grid gap-3 sm:grid-cols-2">
             <button type="button" onClick={exporterExcel} className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#1c6943] px-4 py-3 text-sm font-semibold text-white hover:bg-[#155435]"><FileSpreadsheet className="h-4 w-4" />Exporter Excel</button>
-            <button type="button" onClick={exporterXml} className="inline-flex items-center justify-center gap-2 rounded-2xl border border-gray-200 px-4 py-3 text-sm font-semibold text-[#264387] hover:bg-gray-50"><FileCode2 className="h-4 w-4" />Exporter XML</button>
             <button type="button" onClick={() => void exporterWord()} className="inline-flex items-center justify-center gap-2 rounded-2xl border border-gray-200 px-4 py-3 text-sm font-semibold text-[#264387] hover:bg-gray-50"><FileText className="h-4 w-4" />Exporter Word</button>
             <button type="button" onClick={() => void exporterPdf()} className="inline-flex items-center justify-center gap-2 rounded-2xl border border-gray-200 px-4 py-3 text-sm font-semibold text-[#264387] hover:bg-gray-50"><FileText className="h-4 w-4" />Exporter PDF</button>
           </div>
@@ -1162,9 +1270,30 @@ export default function ImportExportPage() {
             <button type="button" onClick={() => setShowFormatGuide(false)} aria-label="Fermer" className="rounded-full p-2 text-gray-500 hover:bg-gray-100"><X className="h-5 w-5" /></button>
           </div>
           <div className="space-y-6 p-6 text-sm text-gray-700">
-            <button type="button" onClick={exporterModeleImportComplet} className="inline-flex items-center gap-2 rounded-xl bg-[#1c6943] px-4 py-2.5 font-semibold text-white transition hover:bg-[#155435]"><FileSpreadsheet className="h-4 w-4" />Exporter le modèle Excel</button>
-            <section><h3 className="font-bold text-gray-900">Tableau unique — Excel, Word ou PDF</h3><p className="mt-1">Le modèle Excel contient une seule feuille « Import ». Une ligne correspond à un agent ; les colonnes de planning peuvent être remplies sur la même ligne. Si un agent a plusieurs créneaux, répétez sa ligne avec le même nom et le même matricule.</p><div className="mt-3 overflow-x-auto rounded-2xl border border-gray-200"><table className="min-w-[1400px] w-full border-collapse text-left"><thead className="bg-gray-50 text-xs uppercase text-gray-500"><tr>{["Entreprise", "Secteur d’activité", "Agent / nom complet", "Matricule", "Poste / fonction", "Régime / catégorie", "Durée hebdomadaire", "Salaire mensuel", "Statut", "Jour", "Date", "Heure de début", "Heure de fin"].map((header) => <th key={header} className="border-b border-gray-200 px-3 py-3">{header}</th>)}</tr></thead><tbody><tr>{["Pharmacie Centrale", "Pharmacie", "Dupont Jean", "4021", "Vendeur", "Équivalence Vente", "46 h", "180000 FCFA", "Actif", "Lundi", "2026-07-27", "08:00", "17:30"].map((value, index) => <td key={`${value}-${index}`} className="border-b px-3 py-3">{value}</td>)}</tr></tbody></table></div></section>
-            <section className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-4"><p className="font-semibold text-[#264387]">Règles importantes</p><ul className="mt-2 list-disc space-y-1 pl-5"><li>Le modèle Excel à télécharger comporte une seule feuille et un seul tableau.</li><li>Les heures doivent être écrites au format 08:00, 17:30 ou 8 h, 17 h 30.</li><li>Pour un PDF, le texte doit être sélectionnable ; un PDF scanné peut nécessiter une reconnaissance OCR.</li><li>Les règles de calcul et les taux de majoration ne doivent pas être inclus comme données à modifier.</li><li>Le fichier est toujours vérifié avant la création de l’entreprise et des agents.</li></ul></section>
+            <div className="flex flex-wrap gap-3">
+              <button type="button" onClick={exporterModeleImportComplet} className="inline-flex items-center gap-2 rounded-xl bg-[#1c6943] px-4 py-2.5 font-semibold text-white transition hover:bg-[#155435]"><FileSpreadsheet className="h-4 w-4" />Exporter le modèle Excel</button>
+            </div>
+            <section className="rounded-2xl border border-gray-200 bg-gray-50 p-4">
+              <h3 className="font-bold text-gray-900">Préparer les semaines</h3>
+              <p className="mt-1 text-sm text-gray-600">Le modèle peut contenir une ou plusieurs semaines. Une seule semaine est proposée par défaut ; le comptable peut modifier les cellules directement dans le fichier exporté.</p>
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <label className="text-sm font-semibold text-gray-700">Première semaine
+                  <input type="date" value={semaineDebutModele} onChange={(event) => setSemaineDebutModele(event.target.value)} className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#1c6943]" />
+                </label>
+                <label className="text-sm font-semibold text-gray-700">Nombre de semaines
+                  <select value={nombreSemainesModele} onChange={(event) => setNombreSemainesModele(Number(event.target.value))} className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-[#1c6943]">
+                    {[1, 2, 3, 4, 5].map((nombre) => <option key={nombre} value={nombre}>{nombre} semaine{nombre > 1 ? "s" : ""}</option>)}
+                  </select>
+                </label>
+              </div>
+            </section>
+            <section><div className="flex flex-wrap items-center justify-between gap-3"><div><h3 className="font-bold text-gray-900">Planning — Excel, Word ou PDF</h3><p className="mt-1">Cliquez directement dans les cellules pour saisir vos exemples d’entreprise, vos horaires et les noms des agents. Le titre, la semaine et toutes les valeurs saisies seront repris dans le fichier Excel exporté.</p></div><div className="flex flex-wrap gap-2"><button type="button" onClick={basculerColonneRoleModele} className={`shrink-0 rounded-xl border px-4 py-2.5 font-semibold transition ${modelePlanningRoleActif ? "border-[#1c6943] bg-emerald-50 text-[#1c6943]" : "border-[#1c6943] bg-white text-[#1c6943] hover:bg-emerald-50"}`}>{modelePlanningRoleActif ? "Retirer la colonne Rôle" : "Ajouter la colonne Rôle"}</button><button type="button" onClick={() => setModelePlanningLignes((lignes) => [...lignes, Array.from({ length: entetesModelePlanning.length }, () => "")])} className="shrink-0 rounded-xl border border-[#1c6943] bg-white px-4 py-2.5 font-semibold text-[#1c6943] transition hover:bg-emerald-50">Ajouter une ligne</button></div></div><div className="mt-3 overflow-x-auto rounded-2xl border border-gray-200"><table className="min-w-[900px] w-full border-collapse text-left"><tbody>
+              <tr><td colSpan={entetesModelePlanning.length} className="border-b border-gray-200 bg-[#DDEFE5] p-2"><input value={modelePlanningTitre} onChange={(event) => setModelePlanningTitre(event.target.value)} className="w-full rounded-lg border border-transparent bg-transparent px-2 py-2 font-bold text-[#264387] outline-none focus:border-[#1c6943] focus:bg-white" aria-label="Titre du planning" /></td></tr>
+              <tr><td colSpan={entetesModelePlanning.length} className="border-b border-gray-200 bg-[#EEF4FF] p-2"><input value={modelePlanningSemaine} onChange={(event) => setModelePlanningSemaine(event.target.value)} className="w-full rounded-lg border border-transparent bg-transparent px-2 py-2 font-semibold text-[#264387] outline-none focus:border-[#1c6943] focus:bg-white" aria-label="Semaine du planning" /></td></tr>
+              <tr className="bg-[#1c6943] text-xs uppercase text-white">{entetesModelePlanning.map((header) => <th key={header} className="border-r border-white/20 px-3 py-3 text-left">{header}</th>)}</tr>
+              {modelePlanningLignes.map((ligne, rowIndex) => <tr key={rowIndex}>{ligne.map((valeur, columnIndex) => <td key={`${rowIndex}-${columnIndex}`} className="border-b border-gray-200 p-1"><input value={valeur} onChange={(event) => modifierCelluleModelePlanning(rowIndex, columnIndex, event.target.value)} className="h-10 w-full rounded-lg border border-transparent bg-white px-2 text-sm text-gray-800 outline-none focus:border-[#1c6943] focus:ring-2 focus:ring-emerald-100" aria-label={`${entetesModelePlanning[columnIndex] ?? "Colonne"} ligne ${rowIndex + 1}`} /></td>)}</tr>)}
+            </tbody></table></div></section>
+            <section className="rounded-2xl border border-blue-200 bg-blue-50 px-4 py-4"><p className="font-semibold text-[#264387]">Règles importantes</p><ul className="mt-2 list-disc space-y-1 pl-5"><li>Une seule feuille contient les grilles hebdomadaires du modèle Excel téléchargé.</li><li>Les noms sont ajoutés dans les cases des jours, un nom par ligne si plusieurs agents partagent un créneau.</li><li>Les horaires sont libres : écrivez-les dans la première colonne au format 08H-15H, 08:00-15:00 ou équivalent.</li><li>Le même découpage est recherché dans Excel, Word et PDF. Le nom de l’entreprise et le secteur peuvent être corrigés avant création.</li><li>Les règles de calcul et les taux de majoration ne sont jamais importés comme configuration.</li></ul></section>
           </div>
         </div>
       </div>}

@@ -61,6 +61,22 @@ function dateHeureLocale() {
   return `${date} ${heure}`;
 }
 
+function semaineLocaleDepuisDate(dateString: string) {
+  const reference = dateLocale(dateString);
+  if (Number.isNaN(reference.getTime())) {
+    return { libelle: semaineMock.libelle, dateDebut: semaineMock.dateDebut, dateFin: semaineMock.dateFin };
+  }
+  const jour = reference.getDay() || 7;
+  const debut = new Date(reference);
+  debut.setDate(reference.getDate() - jour + 1);
+  const fin = new Date(debut);
+  fin.setDate(debut.getDate() + 6);
+  const semaineReference = dateLocale(semaineMock.dateDebut);
+  const numero = 30 + Math.round((debut.getTime() - semaineReference.getTime()) / (7 * 86400000));
+  const iso = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  return { libelle: `S${numero}`, dateDebut: iso(debut), dateFin: iso(fin) };
+}
+
 function libelleControle(realise: number, normales: number, heuresSup: number) {
   const ecart = Number((realise - normales - heuresSup).toFixed(2));
   return Math.abs(ecart) < 0.01 ? "OK" : `Écart ${ecart.toString().replace(".", ",")} h`;
@@ -207,15 +223,26 @@ export default function Home() {
   const [bilanSemaine, setBilanSemaine] = useState<string[][] | null>(null);
   const [bilanExcel, setBilanExcel] = useState<BilanExcelData | null>(null);
   const [archiveCloture, setArchiveCloture] = useState<ArchiveCloture | null>(null);
-  const planningEstDisponible = dateReference >= semaineMock.dateDebut && dateReference <= semaineMock.dateFin;
+  const [horodatageCalcul, setHorodatageCalcul] = useState("—");
+  const semaineActive = useMemo(() => semaineLocaleDepuisDate(dateReference), [dateReference]);
+  const planningEstDisponible = dateReference >= semaineActive.dateDebut && dateReference <= semaineActive.dateFin;
 
   useEffect(() => {
+    setHorodatageCalcul(dateHeureLocale());
+  }, []);
+
+  useEffect(() => {
+    setSemaineCloturee(false);
+    setClotureEnAttente(false);
+    setBilanExcel(null);
+    setArchiveCloture(null);
+    setPanneauBilanOuvert(false);
     const timer = window.setTimeout(() => {
       try {
         const archive = window.localStorage.getItem(CLE_ARCHIVE_CLOTURE);
         if (!archive) return;
         const archiveParsee = JSON.parse(archive) as ArchiveCloture;
-        if (archiveParsee.libelleSemaine !== semaineMock.libelle || !archiveParsee.bilan) return;
+        if (archiveParsee.libelleSemaine !== semaineActive.libelle || !archiveParsee.bilan) return;
         const bilanArchive = {
           ...archiveParsee.bilan,
           feuilleMensuelle: archiveParsee.bilan.feuilleMensuelle ?? archiveParsee.bilan.feuilleBilanHebdomadaire ?? [],
@@ -230,7 +257,7 @@ export default function Home() {
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [semaineActive.libelle]);
 
   // Calculer les résultats pour tous les agents actifs (ou tous)
   const agentsActifs = useMemo(() => agentsEntreprise.filter((a) => a.statut === "Actif"), [agentsEntreprise]);
@@ -305,7 +332,7 @@ export default function Home() {
     [agentRows, selectedService, selectedRegime]
   );
 
-  const libelleSemaine = semaineMock.libelle;
+  const libelleSemaine = semaineActive.libelle;
   const libelleDateReference = dateLocale(dateReference).toLocaleDateString("fr-FR", { dateStyle: "full" });
 
   // Sélectionner le premier agent si l'actuel n'existe plus
@@ -809,7 +836,7 @@ export default function Home() {
     } catch {
       notifier("Le bilan a été généré, mais son archivage local n’est pas disponible.", "warning");
     }
-    reinitialiserSemaine(semaineMock.dateDebut, semaineMock.dateFin);
+    reinitialiserSemaine(semaineActive.dateDebut, semaineActive.dateFin);
     setClotureEnAttente(false);
     setSemaineCloturee(true);
     setPanneauBilanOuvert(false);
@@ -858,12 +885,12 @@ export default function Home() {
         tauxNuitFerie: regles.tauxNuitFerie,
       },
       tracabilite: {
-        genereLe: dateHeureLocale(),
+        genereLe: horodatageCalcul,
         importPlanning: `${libelleSemaine}.xlsx`,
         regleAppliquee: `Seuil hebdomadaire ${resultat.seuilReglementaire} h`,
       },
     };
-  }, [currentRow, libelleSemaine, regles]);
+  }, [currentRow, horodatageCalcul, libelleSemaine, regles]);
 
   return (
     <div className="p-8 max-w-[1600px] mx-auto w-full flex flex-col space-y-8">
@@ -883,7 +910,7 @@ export default function Home() {
             </p>
           )}
         </div>
-        <div className="flex items-center gap-3">
+        <div id="dashboard-header-actions" className="flex items-center gap-3">
           <label className="hidden items-center gap-2 rounded-[16px] border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-600 shadow-sm lg:flex">
             <span>Période mensuelle :</span>
             <select
@@ -899,7 +926,7 @@ export default function Home() {
           <button
             type="button"
             onClick={exporterDashboard}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-sm transition-colors"
+            className="dashboard-header-button inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-gray-700 bg-white border border-gray-300 hover:bg-gray-50 shadow-sm transition-colors"
           >
             <Download className="w-4 h-4 text-gray-500" />
             Exporter Excel
@@ -908,7 +935,7 @@ export default function Home() {
             type="button"
             onClick={preparerCloture}
             disabled={semaineCloturee || clotureEnAttente}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1c6943] hover:bg-[#155435] shadow-sm transition-colors"
+            className="dashboard-header-button inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-[#1c6943] hover:bg-[#155435] shadow-sm transition-colors"
           >
             <CheckCircle2 className="w-4 h-4 text-white" />
             {semaineCloturee ? "Semaine clôturée" : "Clôturer la semaine"}
@@ -950,7 +977,7 @@ export default function Home() {
       )}
 
       {semaineCloturee && bilanExcel && (
-        <div className="fipa-card-enter flex flex-col gap-4 rounded-[24px] border border-emerald-200 bg-emerald-50 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
+        <div className="dashboard-closed-banner fipa-card-enter flex flex-col gap-4 rounded-[24px] border border-emerald-200 bg-emerald-50 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3 text-emerald-900">
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
             <div>
@@ -1042,7 +1069,7 @@ export default function Home() {
       </div>
 
       {entrepriseSelectionnee && (
-        <div className={`fipa-card-enter rounded-[24px] border px-5 py-4 text-sm shadow-sm ${
+        <div data-access-level={entrepriseSelectionnee.niveauAcces} className={`dashboard-access-banner fipa-card-enter rounded-[24px] border px-5 py-4 text-sm shadow-sm ${
           entrepriseSelectionnee.niveauAcces === "gestion"
             ? "border-emerald-100 bg-emerald-50/70 text-[#1c6943]"
             : entrepriseSelectionnee.niveauAcces === "consultation"
